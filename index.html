@@ -7669,6 +7669,135 @@ function renderPowerBiAnalytics() {
     p15Boot();
   }
 })();
+  // =========================================================================
+// PART 16: UNIFY TRANSFER DROPDOWN WITH RECEIVER INPUT MODE & CLEAN PSS LIST
+// =========================================================================
+(function () {
+  if (window.__p16Loaded) return;
+  window.__p16Loaded = true;
+
+  var p16RemoteReceiverDropdown = null;
+
+  function p16IsReceiverDropdownActive() {
+    var rName = document.getElementById("ptwReceiverName");
+    var rMob = document.getElementById("ptwReceiverMobile");
+    if ((rName && rName.tagName === "SELECT") || (rMob && rMob.tagName === "SELECT")) {
+      return true;
+    }
+    var secAdmin = document.getElementById("sec_admin");
+    if (secAdmin) {
+      var txt = secAdmin.textContent || "";
+      if (/PTW Receiver\s*&\s*Mobile Input Mode[\s\S]*?Dropdown Mode\s*\(Active\)/i.test(txt)) {
+        return true;
+      }
+      if (/PTW Receiver\s*&\s*Mobile Input Mode[\s\S]*?Manual/i.test(txt) && !/Dropdown Mode\s*\(Active\)/i.test(txt)) {
+        return false;
+      }
+    }
+    if (p16RemoteReceiverDropdown !== null) {
+      return p16RemoteReceiverDropdown;
+    }
+    try {
+      if (localStorage.getItem("p14_dropdown_enabled") === "1") return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function p16CleanPssSelects() {
+    ["p15AddPssSelect", "p15FilterPssSelect"].forEach(function (id) {
+      var sel = document.getElementById(id);
+      if (!sel) return;
+      Array.prototype.slice.call(sel.options).forEach(function (opt) {
+        var v = (opt.value || "").trim();
+        var t = (opt.textContent || "").trim();
+        if (v && (/^--/.test(v) || /^select\b/i.test(v) || /^--/.test(t))) {
+          sel.removeChild(opt);
+        }
+      });
+    });
+  }
+
+  var p16LastSyncedState = null;
+  function p16SyncAll() {
+    var dupCard = document.getElementById("p14AdminTransferModeCard");
+    if (dupCard) dupCard.style.display = "none";
+
+    p16CleanPssSelects();
+
+    var active = p16IsReceiverDropdownActive();
+    if (p16LastSyncedState !== active) {
+      p16LastSyncedState = active;
+      try { localStorage.setItem("p14_dropdown_enabled", active ? "1" : "0"); } catch (e) {}
+      if (typeof db !== "undefined" && typeof isSuperAdmin === "function" && isSuperAdmin()) {
+        db.ref("organization/ptwTransferDropdownEnabled").set(active).catch(function () {});
+      }
+    }
+
+    var mWrap = document.getElementById("p14ManualTargetWrap");
+    var dWrap = document.getElementById("p14DropdownTargetWrap");
+    if (mWrap && dWrap) {
+      mWrap.classList.toggle("hidden", active);
+      dWrap.classList.toggle("hidden", !active);
+    }
+  }
+
+  var origSubmit = window.p14SubmitTransferRequest;
+  window.p14SubmitTransferRequest = function () {
+    var active = p16IsReceiverDropdownActive();
+    if (active) {
+      var sel = document.getElementById("p14TransMemberSelect");
+      var uid = sel ? sel.value : "";
+      var u = uid && typeof usersMap !== "undefined" ? usersMap[uid] : null;
+      if (!u) {
+        alert("Please select an incoming member from the dropdown.");
+        return;
+      }
+      var mInp = document.getElementById("p14TransManualMobile");
+      var nInp = document.getElementById("p14TransManualName");
+      if (mInp) mInp.value = String(u.mobile || "").replace(/\D/g, "").slice(-10);
+      if (nInp) nInp.value = u.fullName || "";
+      if (typeof window.p14HandleManualMobileInput === "function") {
+        window.p14HandleManualMobileInput();
+      }
+    }
+    if (typeof origSubmit === "function") {
+      origSubmit.apply(this, arguments);
+    }
+  };
+
+  var origOpen = window.p14OpenTransferModal;
+  window.p14OpenTransferModal = function () {
+    if (typeof origOpen === "function") origOpen.apply(this, arguments);
+    p16SyncAll();
+    if (p16IsReceiverDropdownActive() && typeof window.p14PopulateTargetMembersDropdown === "function") {
+      window.p14PopulateTargetMembersDropdown();
+    }
+  };
+
+  function p16WatchFirebase() {
+    if (typeof db === "undefined") return;
+    db.ref("organization/ptwTransferDropdownEnabled").on("value", function (s) {
+      if (s.val() !== null && s.val() !== undefined) {
+        p16RemoteReceiverDropdown = s.val() === true;
+        p16SyncAll();
+      }
+    }, function () {});
+  }
+
+  setInterval(function () {
+    p16SyncAll();
+    if (!window.__p16FbWatched && typeof db !== "undefined") {
+      window.__p16FbWatched = true;
+      p16WatchFirebase();
+    }
+  }, 600);
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", p16SyncAll);
+  } else {
+    p16SyncAll();
+  }
+})();
 </script>
 </body>
 </html>
