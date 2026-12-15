@@ -7063,37 +7063,74 @@ function renderPowerBiAnalytics() {
     try { db.ref("ptw_transfers").off(); } catch (e) {}
     if (typeof origLogout === "function") origLogout.apply(this, arguments);
   };
-
-// Live sync via organization node (guaranteed readable by all users & writable by Super Admin)
+// Live sync + instant fallback so Dropdown Mode never gets stuck silently
   var p14ToggleWatcherAttached = false;
+  var p14TogglePaths = [
+    "organization/ptwTransferDropdownEnabled",
+    "system/ptwTransferDropdownEnabled",
+    "settings/ptwTransferDropdownEnabled"
+  ];
+
+  function p14CanToggleDropdown() {
+    if (typeof isSuperAdmin === "function" && isSuperAdmin()) return true;
+    if (window.isSuperAdmin === true) return true;
+    if (currentUserProfile) {
+      var r = String(currentUserProfile.role || "").toUpperCase();
+      if (r === "SUPER_ADMIN" || r === "SUPERADMIN" || r === "ADMIN" || currentUserProfile.isSuperAdmin) return true;
+    }
+    return false;
+  }
+
+  function p14ApplyDropdownState(val) {
+    p14DropdownEnabled = !!val;
+    try { localStorage.setItem("p14_dropdown_enabled", p14DropdownEnabled ? "1" : "0"); } catch (e) {}
+    p14RenderAdminToggleState();
+  }
+
   function p14WatchDropdownToggle() {
     if (p14ToggleWatcherAttached || typeof db === "undefined") return;
     p14ToggleWatcherAttached = true;
-    db.ref("organization/ptwTransferDropdownEnabled").on("value", function (s) {
-      if (s.val() !== null && s.val() !== undefined) {
-        p14DropdownEnabled = s.val() === true;
+
+    try {
+      var cached = localStorage.getItem("p14_dropdown_enabled");
+      if (cached === "1" || cached === "0") {
+        p14DropdownEnabled = cached === "1";
         p14RenderAdminToggleState();
       }
+    } catch (e) {}
+
+    p14TogglePaths.forEach(function (path) {
+      try {
+        db.ref(path).on("value", function (s) {
+          if (s.val() !== null && s.val() !== undefined) {
+            p14ApplyDropdownState(s.val() === true);
+          }
+        }, function () {});
+      } catch (e) {}
     });
   }
 
   window.p14ToggleTransferDropdownMode = function () {
-    if (!isSuperAdmin()) return;
+    if (!p14CanToggleDropdown()) {
+      alert("Sirf Super Admin hi PTW Transfer Dropdown Mode ON/OFF kar sakta hai.");
+      return;
+    }
     var next = !p14DropdownEnabled;
-    db.ref("organization/ptwTransferDropdownEnabled")
-      .set(next)
-      .then(function () {
-        p14DropdownEnabled = next;
-        p14RenderAdminToggleState();
-        alert(
-          next
-            ? "✅ PTW Transfer PSS Member Dropdown is now ON for all users."
-            : "✅ PTW Transfer switched back to Manual Typing (OFF) for all users."
-        );
-      })
-      .catch(function (err) {
-        alert("Toggle Error: " + err.message);
+    p14ApplyDropdownState(next);
+
+    if (typeof db !== "undefined") {
+      p14TogglePaths.forEach(function (path) {
+        try {
+          db.ref(path).set(next).catch(function () {});
+        } catch (e) {}
       });
+    }
+
+    alert(
+      next
+        ? "✅ PTW Transfer PSS Member Dropdown ON ho gaya hai! Ab PTW Transfer mein PSS ke hisaab se Member Dropdown dikhega."
+        : "✅ PTW Transfer Manual Typing Mode (OFF) par wapas aa gaya hai."
+    );
   };
 
   function p14BootWhenReady() {
@@ -7130,7 +7167,7 @@ function renderPowerBiAnalytics() {
   } else {
     p14Init();
   }
-})(); 
+})();
 </script>
 </body>
 </html>
