@@ -7014,7 +7014,7 @@ function renderPowerBiAnalytics() {
     p14ListenersAttached = true;
 
     // 1. Admin Dropdown ON/OFF Toggle
-    db.ref("system/ptwTransferDropdownEnabled").on("value", function (s) {
+    db.ref("organization/ptwTransferDropdownEnabled").on("value", function (s) {
       p14DropdownEnabled = s.val() === true;
       p14RenderAdminToggleState();
     }, function () {});
@@ -7064,16 +7064,50 @@ function renderPowerBiAnalytics() {
     if (typeof origLogout === "function") origLogout.apply(this, arguments);
   };
 
-  // Fallback init if user is already authenticated when script runs
-  function p14Init() {
+// Live sync via organization node (guaranteed readable by all users & writable by Super Admin)
+  var p14ToggleWatcherAttached = false;
+  function p14WatchDropdownToggle() {
+    if (p14ToggleWatcherAttached || typeof db === "undefined") return;
+    p14ToggleWatcherAttached = true;
+    db.ref("organization/ptwTransferDropdownEnabled").on("value", function (s) {
+      if (s.val() !== null && s.val() !== undefined) {
+        p14DropdownEnabled = s.val() === true;
+        p14RenderAdminToggleState();
+      }
+    });
+  }
+
+  window.p14ToggleTransferDropdownMode = function () {
+    if (!isSuperAdmin()) return;
+    var next = !p14DropdownEnabled;
+    db.ref("organization/ptwTransferDropdownEnabled")
+      .set(next)
+      .then(function () {
+        p14DropdownEnabled = next;
+        p14RenderAdminToggleState();
+        alert(
+          next
+            ? "✅ PTW Transfer PSS Member Dropdown is now ON for all users."
+            : "✅ PTW Transfer switched back to Manual Typing (OFF) for all users."
+        );
+      })
+      .catch(function (err) {
+        alert("Toggle Error: " + err.message);
+      });
+  };
+
+  function p14BootWhenReady() {
     p14InjectStyles();
     p14EnsureActionBarButton();
     p14EnsurePendingBanner();
     p14EnsureProfilePssCard();
     p14EnsureAdminToggleCard();
     p14EnsureModals();
-    if (currentUserProfile) {
-      p14AttachListeners();
+    p14WatchDropdownToggle();
+    if (typeof currentUserProfile !== "undefined" && currentUserProfile && typeof db !== "undefined") {
+      if (!p14ListenersAttached) {
+        p14AttachListeners();
+      }
       p14UpdateTransferBadge();
       p14RenderAdminToggleState();
       p14PopulateProfilePssDropdown();
@@ -7081,12 +7115,22 @@ function renderPowerBiAnalytics() {
     }
   }
 
+  function p14Init() {
+    p14BootWhenReady();
+    setInterval(function () {
+      if (typeof currentUserProfile !== "undefined" && currentUserProfile && typeof db !== "undefined") {
+        if (!p14ListenersAttached) p14BootWhenReady();
+        if (!p14ToggleWatcherAttached) p14WatchDropdownToggle();
+      }
+    }, 800);
+  }
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", p14Init);
   } else {
     p14Init();
   }
-})();
+})(); 
 </script>
 </body>
 </html>
