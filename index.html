@@ -5502,6 +5502,1591 @@ function renderPowerBiAnalytics() {
     startPart13();
   }
 })();
+  // =========================================================================
+// PART 14: PSS-WISE PTW SHIFT TRANSFER, PROFILE PSS & ADMIN DROPDOWN TOGGLE
+// =========================================================================
+(function () {
+  if (window.__p14Loaded) return;
+  window.__p14Loaded = true;
+
+  var p14DropdownEnabled = false;
+  var p14TransfersMap = {};
+  var p14PssSources = {};
+  var p14ListenersAttached = false;
+  var p14MinimizedReqId = null;
+  var p14ActiveReceiveReqId = null;
+  var p14ManualVerifiedUser = null;
+  var p14PostReceiveData = null;
+  var p14IsSending = false;
+  var p14IsActing = false;
+
+  // ---------- 1. STYLES (DAYLIGHT & NIGHT MODE COMPATIBLE) ----------
+  function p14InjectStyles() {
+    if (document.getElementById("part14TransferCss")) return;
+    var st = document.createElement("style");
+    st.id = "part14TransferCss";
+    st.textContent = [
+      "#p14TransferBtn { background: linear-gradient(135deg, #1d4ed8, #2563eb); color: #fff; border: 1px solid rgba(255,255,255,0.2); }",
+      "#p14TransferBtn:hover { filter: brightness(1.08); }",
+      "#p14PendingBanner { background: linear-gradient(90deg, #0f3a80, #1d4ed8); color: #fff; }",
+      ".p14-modal-card { background: #ffffff; color: #0f172a; border: 1px solid #dbe4f0; }",
+      ".p14-subcard { background: #f8fafc; border: 1px solid #e2e8f0; }",
+      ".p14-ptw-item { background: #f0f7ff; border: 1px solid #bfdbfe; }",
+      "body.p13-night .p14-modal-card, body.night-mode .p14-modal-card, body[data-theme='night'] .p14-modal-card { background: #0f1b33 !important; color: #e2e8f0 !important; border-color: #243b61 !important; }",
+      "body.p13-night .p14-subcard, body.night-mode .p14-subcard, body[data-theme='night'] .p14-subcard { background: #162440 !important; border-color: #2a436e !important; color: #e2e8f0 !important; }",
+      "body.p13-night .p14-ptw-item, body.night-mode .p14-ptw-item, body[data-theme='night'] .p14-ptw-item { background: #172a4f !important; border-color: #2f528f !important; color: #f1f5f9 !important; }",
+      "body.p13-night .p14-input, body.night-mode .p14-input, body[data-theme='night'] .p14-input { background: #0b1426 !important; color: #f8fafc !important; border-color: #334e7d !important; }"
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  // ---------- 2. HELPERS ----------
+  function p14Esc(s) {
+    return typeof escapeHtml === "function"
+      ? escapeHtml(String(s == null ? "" : s))
+      : String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+  }
+
+  function p14NormMobile(m) {
+    var d = String(m || "").replace(/\D/g, "");
+    return d.length > 10 ? d.slice(-10) : d;
+  }
+
+  function p14NormKey(s) {
+    return String(s || "").trim().toUpperCase().replace(/\s+/g, " ");
+  }
+
+  function p14UidMatchesUser(uid, user) {
+    if (!uid || !user) return false;
+    if (uid === user.uid) return true;
+    return !!(user.legacyUids && user.legacyUids[uid]);
+  }
+
+  function p14GetApprovedUsers() {
+    return Object.values(usersMap || {}).filter(function (u) {
+      return u && u.approved && !u.migratedTo;
+    });
+  }
+
+  function p14FindApprovedUserByMobile(mobile10) {
+    var target = p14NormMobile(mobile10);
+    if (target.length !== 10) return null;
+    var list = p14GetApprovedUsers();
+    for (var i = 0; i < list.length; i++) {
+      if (p14NormMobile(list[i].mobile) === target) return list[i];
+    }
+    return null;
+  }
+
+  // ---------- 3. OWNERSHIP OVERRIDE (PRESERVES ORIGINAL ISSUER) ----------
+  var origIsOriginalIssuer = window.isOriginalIssuer;
+
+  window.p14GetCurrentOwnerUid = function (p) {
+    if (!p) return "";
+    return p.currentOwnerUid || p.issuerUid || "";
+  };
+
+  window.p14GetCurrentOwnerName = function (p) {
+    if (!p) return "";
+    return p.currentOwnerName || p.issuerName || "";
+  };
+
+  window.p14IsCurrentOwner = function (p) {
+    if (!currentUserProfile || !p) return false;
+    if (p.currentOwnerUid) {
+      return p14UidMatchesUser(p.currentOwnerUid, currentUserProfile);
+    }
+    if (typeof origIsOriginalIssuer === "function") {
+      return origIsOriginalIssuer(p);
+    }
+    return p14UidMatchesUser(p.issuerUid, currentUserProfile);
+  };
+
+  // Hook existing isOriginalIssuer so transferred PTWs automatically unlock Close & Recover
+  // for the new holder and lock them for the old holder, without touching p.issuerUid/issuerName.
+  window.isOriginalIssuer = function (p) {
+    return window.p14IsCurrentOwner(p);
+  };
+
+  function p14GetMyOwnedActivePtws() {
+    if (!currentUserProfile) return [];
+    return Object.values(ptwsMap || {})
+      .filter(function (p) {
+        return p && p.status === "ACTIVE" && window.p14IsCurrentOwner(p);
+      })
+      .sort(function (a, b) {
+        return (b.issuedAt || 0) - (a.issuedAt || 0);
+      });
+  }
+
+  // ---------- 4. SMART PSS MASTER COLLECTOR ----------
+  function p14ExtractPssEntries(raw, hintSub, hintSec, out) {
+    if (!raw) return;
+    if (typeof raw === "string") {
+      var clean = raw.trim();
+      if (clean) out.push({ name: clean, subdivision: hintSub || "", section: hintSec || "" });
+      return;
+    }
+    if (Array.isArray(raw)) {
+      raw.forEach(function (item) { p14ExtractPssEntries(item, hintSub, hintSec, out); });
+      return;
+    }
+    if (typeof raw === "object") {
+      var directName = raw.name || raw.pssName || raw.pss || raw.title || raw.label;
+      if (typeof directName === "string" && directName.trim()) {
+        out.push({
+          name: directName.trim(),
+          subdivision: raw.subdivision || raw.subdiv || hintSub || "",
+          section: raw.section || raw.sec || hintSec || ""
+        });
+        return;
+      }
+      Object.keys(raw).forEach(function (k) {
+        var v = raw[k];
+        if (!v) return;
+        // If nested by section key, pass section hint when appropriate
+        var nextSec = hintSec;
+        if (!nextSec && sectionsMap) {
+          var matchedSec = Object.values(sectionsMap).find(function (s) {
+            return s && (s.id === k || p14NormKey(s.name) === p14NormKey(k));
+          });
+          if (matchedSec) nextSec = matchedSec.name;
+        }
+        p14ExtractPssEntries(v, hintSub, nextSec, out);
+      });
+    }
+  }
+
+  function p14GetAllPssList(filterSection, filterSubdiv) {
+    var rawEntries = [];
+    Object.keys(p14PssSources).forEach(function (srcKey) {
+      p14ExtractPssEntries(p14PssSources[srcKey], "", "", rawEntries);
+    });
+
+    // Also inspect DOM if earlier parts turned #ptwSubstation into a <select> or added a PSS select
+    ["ptwSubstation", "p10PssSelect", "p11PssSelect", "p12PssSelect"].forEach(function (elId) {
+      var el = document.getElementById(elId);
+      if (el && el.tagName === "SELECT") {
+        Array.prototype.forEach.call(el.options, function (opt) {
+          var txt = (opt.value || opt.textContent || "").trim();
+          if (txt && !/^select\b/i.test(txt)) {
+            rawEntries.push({ name: txt, subdivision: "", section: "" });
+          }
+        });
+      }
+    });
+
+    // Include existing substations recorded in PTWs & user profiles as helpful fallback
+    Object.values(ptwsMap || {}).forEach(function (p) {
+      if (p && p.substation && String(p.substation).trim()) {
+        rawEntries.push({
+          name: String(p.substation).trim(),
+          subdivision: p.subdivision || "",
+          section: p.section || ""
+        });
+      }
+    });
+    Object.values(usersMap || {}).forEach(function (u) {
+      if (u && u.pss && String(u.pss).trim()) {
+        rawEntries.push({
+          name: String(u.pss).trim(),
+          subdivision: u.subdivision || "",
+          section: u.section || ""
+        });
+      }
+    });
+
+    // Deduplicate case-insensitively, preferring entries that have section/subdivision metadata
+    var map = {};
+    rawEntries.forEach(function (item) {
+      var k = p14NormKey(item.name);
+      if (!k) return;
+      if (!map[k]) {
+        map[k] = { name: item.name.trim(), subdivision: item.subdivision || "", section: item.section || "" };
+      } else {
+        if (!map[k].section && item.section) map[k].section = item.section;
+        if (!map[k].subdivision && item.subdivision) map[k].subdivision = item.subdivision;
+      }
+    });
+
+    var list = Object.values(map).sort(function (a, b) {
+      return a.name.localeCompare(b.name);
+    });
+
+    if (filterSection) {
+      var fs = p14NormKey(filterSection);
+      var secMatched = list.filter(function (x) { return p14NormKey(x.section) === fs; });
+      if (secMatched.length) return secMatched;
+    }
+    if (filterSubdiv) {
+      var fsd = p14NormKey(filterSubdiv);
+      var subMatched = list.filter(function (x) { return p14NormKey(x.subdivision) === fsd; });
+      if (subMatched.length) return subMatched;
+    }
+    return list;
+  }
+
+  // ---------- 5. ACTION BAR BUTTON & PENDING BANNER ----------
+  function p14EnsureActionBarButton() {
+    if (document.getElementById("p14TransferBtn")) return;
+    var issueBtn = document.querySelector('button[onclick*="openIssuePtwModal"]');
+    if (!issueBtn || !issueBtn.parentNode) return;
+
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "p14TransferBtn";
+    btn.onclick = function () { window.p14OpenTransferModal(); };
+    btn.className = "px-3.5 py-2 rounded-xl text-white font-extrabold text-xs shadow transition inline-flex items-center gap-1.5";
+    btn.innerHTML = '<span>🔄</span><span>PTW Transfer</span><span id="p14TransferCountBadge" class="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black">0</span>';
+    issueBtn.parentNode.insertBefore(btn, issueBtn);
+  }
+
+  function p14EnsurePendingBanner() {
+    if (document.getElementById("p14PendingBanner")) return;
+    var mainApp = document.getElementById("mainAppView");
+    if (!mainApp) return;
+    var banner = document.createElement("div");
+    banner.id = "p14PendingBanner";
+    banner.className = "hidden px-4 py-2 text-xs font-extrabold text-center cursor-pointer shadow-md no-print";
+    banner.onclick = function () {
+      p14MinimizedReqId = null;
+      p14CheckIncomingPopup(true);
+    };
+    mainApp.insertBefore(banner, mainApp.firstChild);
+  }
+
+  function p14UpdateTransferBadge() {
+    p14EnsureActionBarButton();
+    var badge = document.getElementById("p14TransferCountBadge");
+    if (!badge) return;
+    var count = p14GetMyOwnedActivePtws().length;
+    badge.textContent = String(count);
+  }
+
+  // ---------- 6. PROFILE TAB: MY ASSIGNED PSS ----------
+  function p14EnsureProfilePssCard() {
+    var sec = document.getElementById("sec_profile");
+    if (!sec) return;
+    var card = sec.querySelector("div");
+    if (!card || document.getElementById("p14ProfilePssWrap")) return;
+
+    var wrap = document.createElement("div");
+    wrap.id = "p14ProfilePssWrap";
+    wrap.className = "pt-3 border-t space-y-2";
+    wrap.innerHTML =
+      '<div class="flex items-center justify-between gap-2">' +
+        '<div class="font-bold text-blue-900">⚡ My Assigned PSS (For PTW Transfer)</div>' +
+        '<label class="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 cursor-pointer">' +
+          '<input type="checkbox" id="p14ProfShowAllPss" onchange="p14PopulateProfilePssDropdown()" /> All Division PSS' +
+        '</label>' +
+      '</div>' +
+      '<div class="flex gap-2">' +
+        '<select id="p14ProfilePssSelect" class="p14-input flex-1 border rounded-lg px-3 py-2 bg-white font-semibold">' +
+          '<option value="">-- Select My PSS --</option>' +
+        '</select>' +
+        '<button type="button" onclick="p14SaveProfilePss()" class="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-lg shrink-0">Save PSS</button>' +
+      '</div>' +
+      '<div id="p14ProfilePssStatus" class="text-[11px] text-slate-500"></div>';
+
+    var passForm = card.querySelector("form");
+    if (passForm) card.insertBefore(wrap, passForm);
+    else card.appendChild(wrap);
+  }
+
+  window.p14PopulateProfilePssDropdown = function () {
+    p14EnsureProfilePssCard();
+    var sel = document.getElementById("p14ProfilePssSelect");
+    var chkAll = document.getElementById("p14ProfShowAllPss");
+    var stat = document.getElementById("p14ProfilePssStatus");
+    if (!sel || !currentUserProfile) return;
+
+    var showAll = !!(chkAll && chkAll.checked);
+    var pssList = showAll
+      ? p14GetAllPssList("", "")
+      : p14GetAllPssList(currentUserProfile.section, currentUserProfile.subdivision);
+
+    var curPss = (currentUserProfile.pss || "").trim();
+    if (curPss && !pssList.some(function (x) { return p14NormKey(x.name) === p14NormKey(curPss); })) {
+      pssList.unshift({ name: curPss, section: currentUserProfile.section || "", subdivision: currentUserProfile.subdivision || "" });
+    }
+
+    sel.innerHTML =
+      '<option value="">-- Select My PSS --</option>' +
+      pssList.map(function (x) {
+        var extra = x.section ? " (" + x.section + ")" : "";
+        return '<option value="' + p14Esc(x.name) + '">' + p14Esc(x.name + extra) + "</option>";
+      }).join("");
+
+    if (curPss) sel.value = curPss;
+    if (stat) {
+      stat.innerHTML = curPss
+        ? 'Current Assigned PSS: <b class="text-emerald-700">' + p14Esc(curPss) + "</b>"
+        : '<span class="text-amber-700 font-semibold">No PSS assigned yet. Select your PSS and click Save PSS.</span>';
+    }
+  };
+
+  window.p14SaveProfilePss = function () {
+    if (!currentUserProfile) return;
+    var sel = document.getElementById("p14ProfilePssSelect");
+    var val = sel ? sel.value.trim() : "";
+    if (!val) {
+      alert("Please select your PSS from the dropdown.");
+      return;
+    }
+    db.ref("users/" + currentUserProfile.uid + "/pss")
+      .set(val)
+      .then(function () {
+        alert('✅ Your PSS "' + val + '" has been saved!');
+      })
+      .catch(function (err) {
+        alert("Save PSS Error: " + err.message);
+      });
+  };
+
+  // ---------- 7. SUPER ADMIN: TRANSFER DROPDOWN TOGGLE & MEMBER PSS ASSIGN ----------
+  function p14EnsureAdminToggleCard() {
+    var secAdmin = document.getElementById("sec_admin");
+    if (!secAdmin || document.getElementById("p14AdminTransferModeCard")) return;
+
+    var card = document.createElement("div");
+    card.id = "p14AdminTransferModeCard";
+    card.className = "bg-white rounded-xl border border-blue-200 p-3.5 shadow-sm space-y-2.5";
+    card.innerHTML =
+      '<div class="flex flex-wrap items-center justify-between gap-2">' +
+        '<div>' +
+          '<h3 class="font-extrabold text-blue-950 text-xs sm:text-sm">🔄 PTW Transfer Member Input Mode (Manual / PSS Dropdown)</h3>' +
+          '<p class="text-[11px] text-slate-500 mt-0.5">Live for all Division users — PSS dropdown stays active in both modes.</p>' +
+        '</div>' +
+        '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-900">SUPER ADMIN CONTROL</span>' +
+      '</div>' +
+      '<div class="p14-subcard rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">' +
+        '<div>' +
+          '<div class="font-extrabold text-xs text-slate-800">Incoming Member Name &amp; Mobile Selection</div>' +
+          '<div id="p14AdminModeStatusText" class="text-[11px] font-bold mt-0.5 text-emerald-700">Manual Typing (Active)</div>' +
+        '</div>' +
+        '<button type="button" id="p14AdminModeToggleBtn" onclick="p14ToggleTransferDropdownMode()" ' +
+          'class="px-4 py-2 rounded-lg font-extrabold text-xs text-white bg-blue-700 hover:bg-blue-800 shadow transition">' +
+          '🔽 Enable PSS Member Dropdown' +
+        '</button>' +
+      '</div>';
+
+    secAdmin.insertBefore(card, secAdmin.firstChild);
+  }
+
+  function p14RenderAdminToggleState() {
+    p14EnsureAdminToggleCard();
+    var txt = document.getElementById("p14AdminModeStatusText");
+    var btn = document.getElementById("p14AdminModeToggleBtn");
+    if (!txt || !btn) return;
+
+    if (p14DropdownEnabled) {
+      txt.className = "text-[11px] font-bold mt-0.5 text-blue-700";
+      txt.textContent = "PSS-Wise Member Dropdown (Active — Shows Login Members Matching Selected PSS)";
+      btn.className = "px-4 py-2 rounded-lg font-extrabold text-xs text-white bg-slate-700 hover:bg-slate-800 shadow transition";
+      btn.textContent = "⌨️ Switch Back to Manual Typing";
+    } else {
+      txt.className = "text-[11px] font-bold mt-0.5 text-emerald-700";
+      txt.textContent = "Manual Typing (Active — PSS Dropdown + Manual Name & 10-Digit Mobile)";
+      btn.className = "px-4 py-2 rounded-lg font-extrabold text-xs text-white bg-blue-700 hover:bg-blue-800 shadow transition";
+      btn.textContent = "🔽 Enable PSS Member Dropdown";
+    }
+  }
+
+  window.p14ToggleTransferDropdownMode = function () {
+    if (!isSuperAdmin()) return;
+    var next = !p14DropdownEnabled;
+    db.ref("system/ptwTransferDropdownEnabled")
+      .set(next)
+      .then(function () {
+        alert(
+          next
+            ? "✅ PTW Transfer PSS Member Dropdown is now ON for all users."
+            : "✅ PTW Transfer switched back to Manual Typing (OFF) for all users."
+        );
+      })
+      .catch(function (err) {
+        alert("Toggle Error: " + err.message);
+      });
+  };
+
+  function p14EnhanceAdminUsersTable() {
+    if (!isSuperAdmin()) return;
+    var tbody = document.getElementById("adminUsersTableBody");
+    if (!tbody) return;
+    var rows = tbody.querySelectorAll("tr");
+    Array.prototype.forEach.call(rows, function (tr) {
+      var secBtn = tr.querySelector('button[onclick*="openEditUserSecModal"]');
+      if (!secBtn) return;
+      var m = (secBtn.getAttribute("onclick") || "").match(/openEditUserSecModal\('([^']+)'\)/);
+      if (!m) return;
+      var uid = m[1];
+      var u = usersMap[uid];
+      if (!u) return;
+
+      // Add PSS badge in Subdivision/Section cell (3rd td)
+      var tds = tr.querySelectorAll("td");
+      if (tds[2] && !tds[2].querySelector(".p14-user-pss-badge")) {
+        var b = document.createElement("div");
+        b.className = "p14-user-pss-badge mt-0.5 text-[10px] font-bold " + (u.pss ? "text-blue-800" : "text-slate-400");
+        b.innerHTML = u.pss ? ("⚡ PSS: " + p14Esc(u.pss)) : "⚡ PSS: Not Assigned";
+        tds[2].appendChild(b);
+      }
+
+      // Add quick Assign PSS button next to Section button
+      if (!tr.querySelector(".p14-assign-pss-btn")) {
+        var pssBtn = document.createElement("button");
+        pssBtn.type = "button";
+        pssBtn.className = "p14-assign-pss-btn px-2 py-1 bg-indigo-100 hover:bg-indigo-700 text-indigo-900 hover:text-white rounded font-bold";
+        pssBtn.textContent = "PSS";
+        pssBtn.onclick = function () { window.p14OpenAdminPssModal(uid); };
+        secBtn.parentNode.appendChild(pssBtn);
+      }
+    });
+  }
+
+  window.p14OpenAdminPssModal = function (uid) {
+    if (!isSuperAdmin()) return;
+    var u = usersMap[uid];
+    if (!u) return;
+    p14EnsureModals();
+    document.getElementById("p14AdminPssUid").value = uid;
+    document.getElementById("p14AdminPssUserInfo").textContent =
+      u.fullName + " (" + u.mobile + ") — " + (u.subdivision || "-") + " / " + (u.section || "-");
+
+    var sel = document.getElementById("p14AdminPssSelect");
+    var pssList = p14GetAllPssList("", "");
+    sel.innerHTML =
+      '<option value="">-- Clear / No PSS --</option>' +
+      pssList.map(function (x) {
+        var extra = x.section ? " (" + x.section + ")" : "";
+        return '<option value="' + p14Esc(x.name) + '">' + p14Esc(x.name + extra) + "</option>";
+      }).join("");
+    sel.value = u.pss || "";
+    document.getElementById("p14AdminPssModal").classList.remove("hidden");
+  };
+
+  window.p14SaveAdminUserPss = function (e) {
+    if (e) e.preventDefault();
+    if (!isSuperAdmin()) return;
+    var uid = document.getElementById("p14AdminPssUid").value;
+    var pssVal = document.getElementById("p14AdminPssSelect").value.trim();
+    db.ref("users/" + uid + "/pss")
+      .set(pssVal || null)
+      .then(function () {
+        document.getElementById("p14AdminPssModal").classList.add("hidden");
+        alert("✅ Member PSS updated!");
+      })
+      .catch(function (err) {
+        alert("Update PSS Error: " + err.message);
+      });
+  };
+
+  // ---------- 8. MODALS CREATION ----------
+  function p14EnsureModals() {
+    if (!document.getElementById("p14TransferModal")) {
+      var m1 = document.createElement("div");
+      m1.id = "p14TransferModal";
+      m1.className = "hidden fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-3";
+      m1.innerHTML =
+        '<div class="p14-modal-card rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-4 space-y-3 text-xs shadow-2xl">' +
+          '<div class="flex justify-between items-center border-b pb-2.5">' +
+            '<div>' +
+              '<h3 class="font-extrabold text-blue-900 text-sm">🔄 PTW Shift Transfer</h3>' +
+              '<p class="text-[11px] text-slate-500">Handover your open PTWs to incoming duty member</p>' +
+            '</div>' +
+            '<button type="button" onclick="p14CloseTransferModal()" class="font-bold text-slate-500 text-base px-2">✕</button>' +
+          '</div>' +
+          '<div id="p14OutgoingPendingWrap" class="hidden space-y-1.5"></div>' +
+          '<div class="space-y-1.5">' +
+            '<div class="flex items-center justify-between">' +
+              '<label class="font-extrabold text-slate-700">Select Open PTWs to Transfer (<span id="p14SelectedCount">0</span> Selected)</label>' +
+              '<button type="button" onclick="p14ToggleSelectAllPtws()" class="text-[11px] font-bold text-blue-700 underline">Select / Deselect All</button>' +
+            '</div>' +
+            '<div id="p14TransferPtwList" class="space-y-1.5 max-h-48 overflow-y-auto pr-1"></div>' +
+          '</div>' +
+          '<div class="p14-subcard rounded-xl p-3 space-y-2.5">' +
+            '<div class="font-extrabold text-slate-800">Target PSS &amp; Incoming Member</div>' +
+            '<div>' +
+              '<label class="block font-bold text-slate-600 mb-1">Select PSS *</label>' +
+              '<select id="p14TransPssSelect" onchange="p14OnTransferPssChange()" class="p14-input w-full border rounded-lg px-2.5 py-2 bg-white font-semibold">' +
+                '<option value="">-- Select PSS --</option>' +
+              '</select>' +
+            '</div>' +
+            '<!-- MANUAL MODE (ADMIN DROPDOWN OFF) -->' +
+            '<div id="p14ManualTargetWrap" class="space-y-2">' +
+              '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">' +
+                '<div>' +
+                  '<label class="block font-bold text-slate-600 mb-1">10-Digit Mobile Number *</label>' +
+                  '<input type="tel" id="p14TransManualMobile" maxlength="10" oninput="p14HandleManualMobileInput()" placeholder="10-Digit Mobile Number *" class="p14-input w-full border rounded-lg px-2.5 py-2 font-mono font-bold" />' +
+                '</div>' +
+                '<div>' +
+                  '<label class="block font-bold text-slate-600 mb-1">Incoming Member Name *</label>' +
+                  '<input type="text" id="p14TransManualName" placeholder="Incoming Member Name *" class="p14-input w-full border rounded-lg px-2.5 py-2" />' +
+                '</div>' +
+              '</div>' +
+              '<div id="p14ManualVerifyBadge" class="hidden text-[11px] font-bold px-2.5 py-1.5 rounded-lg"></div>' +
+            '</div>' +
+            '<!-- DROPDOWN MODE (ADMIN DROPDOWN ON) -->' +
+            '<div id="p14DropdownTargetWrap" class="hidden space-y-2">' +
+              '<div class="flex items-center justify-between">' +
+                '<label class="font-bold text-slate-600">Select Incoming Member *</label>' +
+                '<label class="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 cursor-pointer">' +
+                  '<input type="checkbox" id="p14ShowAllMembersChk" onchange="p14PopulateTargetMembersDropdown()" /> Show all Division members' +
+                '</label>' +
+              '</div>' +
+              '<select id="p14TransMemberSelect" class="p14-input w-full border rounded-lg px-2.5 py-2 bg-white font-semibold">' +
+                '<option value="">-- Select Incoming Member --</option>' +
+              '</select>' +
+              '<div id="p14DropdownHint" class="text-[10px] text-slate-500"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="flex gap-2 pt-1">' +
+            '<button type="button" id="p14SendTransferBtn" onclick="p14SubmitTransferRequest()" class="flex-1 py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-extrabold rounded-xl shadow">Send Transfer Request</button>' +
+            '<button type="button" onclick="p14CloseTransferModal()" class="px-4 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl">Cancel</button>' +
+          '</div>' +
+        '</div>';
+      document.body.appendChild(m1);
+    }
+
+    if (!document.getElementById("p14ReceiveModal")) {
+      var m2 = document.createElement("div");
+      m2.id = "p14ReceiveModal";
+      m2.className = "hidden fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-3";
+      m2.innerHTML =
+        '<div class="p14-modal-card rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-4 space-y-3 text-xs shadow-2xl">' +
+          '<div class="flex justify-between items-center border-b pb-2.5">' +
+            '<div>' +
+              '<h3 class="font-extrabold text-blue-900 text-sm">📩 Incoming PTW Handover</h3>' +
+              '<p id="p14ReceiveSubtitle" class="text-[11px] text-slate-500">Transfer request received from outgoing shift</p>' +
+            '</div>' +
+            '<button type="button" onclick="p14MinimizeReceiveModal()" class="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-[11px]" title="Minimize">Later</button>' +
+          '</div>' +
+          '<div id="p14ReceiveBody" class="space-y-2.5"></div>' +
+          '<div id="p14ReceiveActions" class="flex gap-2 pt-1"></div>' +
+        '</div>';
+      document.body.appendChild(m2);
+    }
+
+    if (!document.getElementById("p14AdminPssModal")) {
+      var m3 = document.createElement("div");
+      m3.id = "p14AdminPssModal";
+      m3.className = "hidden fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-3";
+      m3.innerHTML =
+        '<div class="p14-modal-card rounded-2xl max-w-md w-full p-4 space-y-3 text-xs shadow-2xl">' +
+          '<div class="flex justify-between items-center border-b pb-2">' +
+            '<h3 class="font-extrabold text-blue-950">⚡ Assign Member PSS</h3>' +
+            '<button type="button" onclick="document.getElementById(\'p14AdminPssModal\').classList.add(\'hidden\')" class="font-bold text-slate-500">✕</button>' +
+          '</div>' +
+          '<div id="p14AdminPssUserInfo" class="p14-subcard p-2.5 rounded-lg font-bold"></div>' +
+          '<form onsubmit="p14SaveAdminUserPss(event)" class="space-y-2.5">' +
+            '<input type="hidden" id="p14AdminPssUid" />' +
+            '<select id="p14AdminPssSelect" class="p14-input w-full border rounded-lg px-3 py-2 bg-white font-semibold"></select>' +
+            '<button type="submit" class="w-full py-2.5 bg-blue-900 hover:bg-blue-800 text-white font-bold rounded-xl">Save PSS Assignment</button>' +
+          '</form>' +
+        '</div>';
+      document.body.appendChild(m3);
+    }
+
+    if (!document.getElementById("p14AdminReassignModal")) {
+      var m4 = document.createElement("div");
+      m4.id = "p14AdminReassignModal";
+      m4.className = "hidden fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-3";
+      m4.innerHTML =
+        '<div class="p14-modal-card rounded-2xl max-w-md w-full p-4 space-y-3 text-xs shadow-2xl">' +
+          '<div class="flex justify-between items-center border-b pb-2">' +
+            '<h3 class="font-extrabold text-purple-900">🔁 Super Admin Emergency Re-Assign</h3>' +
+            '<button type="button" onclick="document.getElementById(\'p14AdminReassignModal\').classList.add(\'hidden\')" class="font-bold text-slate-500">✕</button>' +
+          '</div>' +
+          '<div id="p14ReassignPtwInfo" class="p14-subcard p-2.5 rounded-lg font-bold"></div>' +
+          '<form onsubmit="p14SubmitAdminReassign(event)" class="space-y-2.5">' +
+            '<input type="hidden" id="p14ReassignPtwId" />' +
+            '<select id="p14ReassignUserSelect" required class="p14-input w-full border rounded-lg px-3 py-2 bg-white font-semibold"></select>' +
+            '<button type="submit" class="w-full py-2.5 bg-purple-700 hover:bg-purple-800 text-white font-extrabold rounded-xl">Confirm Re-Assign Owner</button>' +
+          '</form>' +
+        '</div>';
+      document.body.appendChild(m4);
+    }
+  }
+
+  // ---------- 9. OUTGOING PTW TRANSFER LOGIC ----------
+  window.p14OpenTransferModal = function () {
+    if (!currentUserProfile) return;
+    p14EnsureModals();
+    p14ManualVerifiedUser = null;
+
+    var owned = p14GetMyOwnedActivePtws();
+    var pendingByMe = Object.values(p14TransfersMap || {}).filter(function (req) {
+      return req && req.status === "PENDING" && p14UidMatchesUser(req.fromUid, currentUserProfile);
+    });
+
+    // Render outgoing pending requests (with Cancel Transfer button)
+    var pendWrap = document.getElementById("p14OutgoingPendingWrap");
+    if (pendingByMe.length) {
+      pendWrap.classList.remove("hidden");
+      pendWrap.innerHTML = pendingByMe.map(function (req) {
+        var codes = (req.ptwSnapshots || []).map(function (x) { return "#" + x.ptwCode; }).join(", ");
+        return (
+          '<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-wrap items-center justify-between gap-2">' +
+            '<div>' +
+              '<div class="font-extrabold">⏳ Pending Acceptance by ' + p14Esc(req.toName) + ' (' + p14Esc(req.toMobile) + ')</div>' +
+              '<div class="text-[10px]">PTWs: <b>' + p14Esc(codes) + '</b> • PSS: ' + p14Esc(req.pss || "-") + '</div>' +
+            '</div>' +
+            '<button type="button" onclick="p14CancelOutgoingTransfer(\'' + req.id + '\')" class="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold text-[11px]">Cancel Transfer</button>' +
+          '</div>'
+        );
+      }).join("");
+    } else {
+      pendWrap.classList.add("hidden");
+      pendWrap.innerHTML = "";
+    }
+
+    // Render owned ACTIVE PTWs (exclude ones already locked in a pending request)
+    var available = owned.filter(function (p) { return !p.pendingTransferId; });
+    var listEl = document.getElementById("p14TransferPtwList");
+    if (!available.length) {
+      listEl.innerHTML =
+        '<div class="p-4 text-center rounded-xl border border-dashed text-slate-500 font-semibold">' +
+          (owned.length
+            ? "All your active PTWs are already pending acceptance above."
+            : "You have no open (ACTIVE) PTWs to transfer right now.") +
+        "</div>";
+    } else {
+      listEl.innerHTML = available.map(function (p) {
+        return (
+          '<label class="p14-ptw-item rounded-xl p-2.5 flex items-start gap-2.5 cursor-pointer">' +
+            '<input type="checkbox" class="p14-ptw-chk mt-0.5 w-4 h-4 accent-blue-700" value="' + p14Esc(p.id) + '" checked onchange="p14UpdateSelectedPtwCount()" />' +
+            '<div class="min-w-0 flex-1">' +
+              '<div class="font-extrabold text-blue-950">PTW #' + p14Esc(p.ptwCode) + " — " + p14Esc(p.substation || p.section) + " | " + p14Esc(p.feeder) + "</div>" +
+              '<div class="text-[11px] text-slate-600">Section: ' + p14Esc(p.section) + " • Receiver: " + p14Esc(p.receiverName) + " (" + p14Esc(p.receiverMobile) + ")</div>" +
+            '</div>' +
+          "</label>"
+        );
+      }).join("");
+    }
+    p14UpdateSelectedPtwCount();
+
+    // Populate PSS dropdown (pre-select user's own PSS if assigned)
+    var pssSel = document.getElementById("p14TransPssSelect");
+    var allPss = p14GetAllPssList("", "");
+    pssSel.innerHTML =
+      '<option value="">-- Select PSS --</option>' +
+      allPss.map(function (x) {
+        var extra = x.section ? " (" + x.section + ")" : "";
+        return '<option value="' + p14Esc(x.name) + '">' + p14Esc(x.name + extra) + "</option>";
+      }).join("");
+    if (currentUserProfile.pss) {
+      pssSel.value = currentUserProfile.pss;
+    }
+
+    // Reset target inputs based on Admin Toggle (Dropdown ON vs OFF)
+    document.getElementById("p14TransManualMobile").value = "";
+    document.getElementById("p14TransManualName").value = "";
+    var vBadge = document.getElementById("p14ManualVerifyBadge");
+    vBadge.classList.add("hidden");
+    vBadge.textContent = "";
+
+    var chkAllM = document.getElementById("p14ShowAllMembersChk");
+    if (chkAllM) chkAllM.checked = false;
+
+    document.getElementById("p14ManualTargetWrap").classList.toggle("hidden", p14DropdownEnabled);
+    document.getElementById("p14DropdownTargetWrap").classList.toggle("hidden", !p14DropdownEnabled);
+
+    if (p14DropdownEnabled) {
+      p14PopulateTargetMembersDropdown();
+    }
+
+    var sendBtn = document.getElementById("p14SendTransferBtn");
+    sendBtn.disabled = !available.length;
+    sendBtn.className = available.length
+      ? "flex-1 py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-extrabold rounded-xl shadow"
+      : "flex-1 py-2.5 bg-slate-400 text-white font-extrabold rounded-xl cursor-not-allowed";
+
+    document.getElementById("p14TransferModal").classList.remove("hidden");
+  };
+
+  window.p14CloseTransferModal = function () {
+    var m = document.getElementById("p14TransferModal");
+    if (m) m.classList.add("hidden");
+  };
+
+  window.p14UpdateSelectedPtwCount = function () {
+    var chks = document.querySelectorAll("#p14TransferPtwList .p14-ptw-chk:checked");
+    var el = document.getElementById("p14SelectedCount");
+    if (el) el.textContent = String(chks.length);
+  };
+
+  window.p14ToggleSelectAllPtws = function () {
+    var all = document.querySelectorAll("#p14TransferPtwList .p14-ptw-chk");
+    if (!all.length) return;
+    var allChecked = Array.prototype.every.call(all, function (c) { return c.checked; });
+    Array.prototype.forEach.call(all, function (c) { c.checked = !allChecked; });
+    p14UpdateSelectedPtwCount();
+  };
+
+  window.p14OnTransferPssChange = function () {
+    if (p14DropdownEnabled) {
+      p14PopulateTargetMembersDropdown();
+    } else {
+      p14HandleManualMobileInput();
+    }
+  };
+
+  window.p14HandleManualMobileInput = function () {
+    var mobInp = document.getElementById("p14TransManualMobile");
+    var nameInp = document.getElementById("p14TransManualName");
+    var badge = document.getElementById("p14ManualVerifyBadge");
+    if (!mobInp || !badge) return;
+
+    var digits = String(mobInp.value || "").replace(/\D/g, "").slice(0, 10);
+    if (mobInp.value !== digits) mobInp.value = digits;
+    p14ManualVerifiedUser = null;
+
+    if (digits.length < 10) {
+      badge.classList.add("hidden");
+      badge.textContent = "";
+      return;
+    }
+
+    if (p14NormMobile(currentUserProfile.mobile) === digits) {
+      badge.className = "text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-red-50 border border-red-200 text-red-700";
+      badge.textContent = "❌ You cannot transfer PTW to your own mobile number.";
+      badge.classList.remove("hidden");
+      return;
+    }
+
+    var matched = p14FindApprovedUserByMobile(digits);
+    if (matched) {
+      p14ManualVerifiedUser = matched;
+      if (nameInp) nameInp.value = matched.fullName || "";
+      var pssInfo = matched.pss ? " (PSS: " + matched.pss + ")" : " (PSS not set in profile)";
+      badge.className = "text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800";
+      badge.textContent = "✅ Verified Login Member: " + matched.fullName + pssInfo;
+      badge.classList.remove("hidden");
+    } else {
+      badge.className = "text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-red-50 border border-red-200 text-red-700";
+      badge.textContent = "❌ Yeh 10-digit mobile portal par approved login member nahi hai.";
+      badge.classList.remove("hidden");
+    }
+  };
+
+  window.p14PopulateTargetMembersDropdown = function () {
+    var sel = document.getElementById("p14TransMemberSelect");
+    var hint = document.getElementById("p14DropdownHint");
+    var pssVal = (document.getElementById("p14TransPssSelect").value || "").trim();
+    var showAll = !!(document.getElementById("p14ShowAllMembersChk") && document.getElementById("p14ShowAllMembersChk").checked);
+    if (!sel) return;
+
+    var others = p14GetApprovedUsers().filter(function (u) {
+      return !p14UidMatchesUser(u.uid, currentUserProfile);
+    });
+
+    var filtered = others;
+    if (!showAll && pssVal) {
+      var targetKey = p14NormKey(pssVal);
+      filtered = others.filter(function (u) { return p14NormKey(u.pss) === targetKey; });
+    } else if (!showAll && !pssVal) {
+      filtered = [];
+    }
+
+    filtered.sort(function (a, b) { return (a.fullName || "").localeCompare(b.fullName || ""); });
+
+    sel.innerHTML =
+      '<option value="">-- Select Incoming Member --</option>' +
+      filtered.map(function (u) {
+        var extra = u.pss ? " [" + u.pss + "]" : (u.section ? " [" + u.section + "]" : "");
+        return '<option value="' + p14Esc(u.uid) + '">' + p14Esc(u.fullName + " — " + u.mobile + extra) + "</option>";
+      }).join("");
+
+    if (hint) {
+      if (!pssVal && !showAll) {
+        hint.textContent = "Pehle upar PSS select karein — us PSS ke login members yahan dikhenge.";
+      } else if (!filtered.length) {
+        hint.innerHTML = '<span class="text-amber-700 font-bold">Is PSS mein abhi koi member mapped nahi hai. Upar "Show all Division members" tick karein ya member ko Profile mein PSS save karne bolein.</span>';
+      } else {
+        hint.textContent = filtered.length + " approved member(s) available.";
+      }
+    }
+  };
+
+  window.p14SubmitTransferRequest = function () {
+    if (p14IsSending || !currentUserProfile) return;
+
+    var checkedEls = document.querySelectorAll("#p14TransferPtwList .p14-ptw-chk:checked");
+    var selectedIds = Array.prototype.map.call(checkedEls, function (c) { return c.value; });
+    if (!selectedIds.length) {
+      alert("Please select at least one open PTW to transfer.");
+      return;
+    }
+
+    var pssVal = (document.getElementById("p14TransPssSelect").value || "").trim();
+    if (!pssVal) {
+      alert("Please select PSS first.");
+      return;
+    }
+
+    var targetUser = null;
+    if (p14DropdownEnabled) {
+      var targetUid = document.getElementById("p14TransMemberSelect").value;
+      if (!targetUid || !usersMap[targetUid]) {
+        alert("Please select an incoming member from the dropdown.");
+        return;
+      }
+      targetUser = usersMap[targetUid];
+    } else {
+      var mob = p14NormMobile(document.getElementById("p14TransManualMobile").value);
+      var name = (document.getElementById("p14TransManualName").value || "").trim();
+      if (mob.length !== 10) {
+        alert("Please enter a valid 10-digit mobile number.");
+        return;
+      }
+      if (!name) {
+        alert("Please enter incoming member name.");
+        return;
+      }
+      targetUser = p14ManualVerifiedUser || p14FindApprovedUserByMobile(mob);
+      if (!targetUser) {
+        alert("Yeh 10-digit mobile number portal par approved login member nahi hai. Kripya sahi registered mobile number daalein.");
+        return;
+      }
+    }
+
+    if (p14UidMatchesUser(targetUser.uid, currentUserProfile)) {
+      alert("You cannot transfer PTWs to yourself.");
+      return;
+    }
+
+    var snapshots = [];
+    selectedIds.forEach(function (pid) {
+      var p = ptwsMap[pid];
+      if (p && p.status === "ACTIVE" && window.p14IsCurrentOwner(p) && !p.pendingTransferId) {
+        snapshots.push({
+          id: p.id,
+          ptwCode: p.ptwCode,
+          section: p.section || "",
+          substation: p.substation || "",
+          feeder: p.feeder || "",
+          receiverName: p.receiverName || "",
+          receiverMobile: p.receiverMobile || ""
+        });
+      }
+    });
+
+    if (!snapshots.length) {
+      alert("Selected PTWs are no longer available for transfer.");
+      return;
+    }
+
+    p14IsSending = true;
+    var btn = document.getElementById("p14SendTransferBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Sending Request..."; }
+
+    var now = Date.now();
+    var tStr = formatTpcodlDateTime(now);
+    var reqRef = db.ref("ptw_transfers").push();
+    var reqId = reqRef.key;
+
+    var reqPayload = {
+      id: reqId,
+      fromUid: currentUserProfile.uid,
+      fromName: currentUserProfile.fullName,
+      fromMobile: p14NormMobile(currentUserProfile.mobile),
+      fromPss: currentUserProfile.pss || pssVal,
+      toUid: targetUser.uid,
+      toName: targetUser.fullName,
+      toMobile: p14NormMobile(targetUser.mobile),
+      pss: pssVal,
+      ptwIds: snapshots.map(function (s) { return s.id; }),
+      ptwSnapshots: snapshots,
+      status: "PENDING",
+      createdAt: now,
+      timeFormatted: tStr
+    };
+
+    var updates = {};
+    updates["ptw_transfers/" + reqId] = reqPayload;
+    snapshots.forEach(function (s) {
+      updates["ptws/" + s.id + "/pendingTransferId"] = reqId;
+      updates["ptws/" + s.id + "/pendingTransferToUid"] = targetUser.uid;
+      updates["ptws/" + s.id + "/pendingTransferToName"] = targetUser.fullName;
+    });
+
+    db.ref("/")
+      .update(updates)
+      .then(function () {
+        var codes = snapshots.map(function (s) { return "#" + s.ptwCode; }).join(", ");
+        db.ref("notifications").push().set({
+          type: "PTW_TRANSFER_REQUEST",
+          message: "PTW Transfer Request (" + codes + ") sent by " + currentUserProfile.fullName + " to " + targetUser.fullName + " (" + pssVal + ")",
+          timeFormatted: tStr,
+          createdAt: now
+        });
+        p14CloseTransferModal();
+        alert("✅ Transfer request sent to " + targetUser.fullName + "!\n\nUnke dashboard par PTW Receive popup aa jayega. Receive click hote hi saare PTWs unke naam shift ho jayenge.");
+      })
+      .catch(function (err) {
+        alert("Transfer Request Error: " + err.message);
+      })
+      .finally(function () {
+        p14IsSending = false;
+        if (btn) { btn.disabled = false; btn.textContent = "Send Transfer Request"; }
+      });
+  };
+
+  window.p14CancelOutgoingTransfer = function (reqId) {
+    var req = p14TransfersMap[reqId];
+    if (!req || req.status !== "PENDING") return;
+    if (!confirm("Cancel this pending PTW transfer request to " + req.toName + "?")) return;
+
+    var updates = {};
+    updates["ptw_transfers/" + reqId + "/status"] = "CANCELLED";
+    updates["ptw_transfers/" + reqId + "/cancelledAt"] = Date.now();
+    (req.ptwIds || []).forEach(function (pid) {
+      if (ptwsMap[pid] && ptwsMap[pid].pendingTransferId === reqId) {
+        updates["ptws/" + pid + "/pendingTransferId"] = null;
+        updates["ptws/" + pid + "/pendingTransferToUid"] = null;
+        updates["ptws/" + pid + "/pendingTransferToName"] = null;
+      }
+    });
+
+    db.ref("/")
+      .update(updates)
+      .then(function () {
+        alert("Transfer request cancelled.");
+        if (!document.getElementById("p14TransferModal").classList.contains("hidden")) {
+          p14OpenTransferModal();
+        }
+      })
+      .catch(function (err) {
+        alert("Cancel Error: " + err.message);
+      });
+  };
+
+  // ---------- 10. INCOMING MEMBER GLOBAL LIVE POPUP ("PTW RECEIVE") ----------
+  function p14GetPendingIncomingForMe() {
+    if (!currentUserProfile) return [];
+    var myMob = p14NormMobile(currentUserProfile.mobile);
+    return Object.values(p14TransfersMap || {})
+      .filter(function (req) {
+        if (!req || req.status !== "PENDING") return false;
+        if (p14UidMatchesUser(req.toUid, currentUserProfile)) return true;
+        return myMob && p14NormMobile(req.toMobile) === myMob;
+      })
+      .sort(function (a, b) {
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      });
+  }
+
+  function p14CheckIncomingPopup(forceOpen) {
+    if (!currentUserProfile) return;
+    p14EnsurePendingBanner();
+    p14EnsureModals();
+
+    var banner = document.getElementById("p14PendingBanner");
+    var modal = document.getElementById("p14ReceiveModal");
+
+    // Do not interrupt post-receive WhatsApp summary view
+    if (p14PostReceiveData && !forceOpen) return;
+
+    var incoming = p14GetPendingIncomingForMe();
+    if (!incoming.length) {
+      p14ActiveReceiveReqId = null;
+      p14MinimizedReqId = null;
+      if (banner) banner.classList.add("hidden");
+      if (modal && !p14PostReceiveData) modal.classList.add("hidden");
+      return;
+    }
+
+    var req = incoming[0];
+    if (banner) {
+      banner.classList.remove("hidden");
+      banner.innerHTML =
+        '📩 Incoming PTW Handover from <u>' + p14Esc(req.fromName) + '</u> (' + (req.ptwSnapshots || []).length + ' PTW' + ((req.ptwSnapshots || []).length > 1 ? 's' : '') + ')' +
+        (incoming.length > 1 ? ' • +' + (incoming.length - 1) + ' more' : '') +
+        ' — <span class="underline">Click to Receive PTW</span>';
+    }
+
+    if (!forceOpen && p14MinimizedReqId === req.id) return;
+
+    p14ActiveReceiveReqId = req.id;
+    p14RenderReceiveModal(req, incoming.length);
+    modal.classList.remove("hidden");
+  }
+
+  function p14RenderReceiveModal(req, totalCount) {
+    var sub = document.getElementById("p14ReceiveSubtitle");
+    var body = document.getElementById("p14ReceiveBody");
+    var actions = document.getElementById("p14ReceiveActions");
+    if (!body || !actions) return;
+
+    if (sub) {
+      sub.textContent = totalCount > 1
+        ? "Pending Handover Request (1 of " + totalCount + ")"
+        : "Transfer request received from outgoing shift";
+    }
+
+    var snaps = req.ptwSnapshots || [];
+    // Count total active PTWs on same PSS / sections for SIMOPS safety alert
+    var pssKey = p14NormKey(req.pss);
+    var activeOnSamePss = Object.values(ptwsMap || {}).filter(function (p) {
+      return p && p.status === "ACTIVE" && pssKey && p14NormKey(p.substation) === pssKey;
+    }).length;
+    var simopsCount = Math.max(activeOnSamePss, snaps.length);
+
+    var simopsHtml = simopsCount >= 2
+      ? '<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-bold text-[11px]">' +
+          '⚠️ ' + simopsCount + ' Active PTWs on ' + p14Esc(req.pss || "this PSS") + ' — Verify all feeders before charging.' +
+        '</div>'
+      : "";
+
+    var listHtml = snaps.map(function (s) {
+      var live = ptwsMap[s.id];
+      var stillActive = live && live.status === "ACTIVE";
+      return (
+        '<div class="p14-ptw-item rounded-xl p-2.5">' +
+          '<div class="flex items-center justify-between gap-2">' +
+            '<span class="font-extrabold text-blue-950">PTW #' + p14Esc(s.ptwCode) + " | " + p14Esc(s.substation || req.pss) + " — " + p14Esc(s.feeder) + "</span>" +
+            (stillActive
+              ? '<span class="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-extrabold">ACTIVE</span>'
+              : '<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-bold">ALREADY CLOSED</span>') +
+          '</div>' +
+          '<div class="text-[11px] text-slate-600 mt-0.5">Section: ' + p14Esc(s.section) + " • Receiver: " + p14Esc(s.receiverName) + " (" + p14Esc(s.receiverMobile) + ")</div>" +
+        '</div>'
+      );
+    }).join("");
+
+    body.innerHTML =
+      '<div class="p14-subcard rounded-xl p-2.5 font-bold">' +
+        'From: <span class="text-blue-900">' + p14Esc(req.fromName) + "</span> (" + p14Esc(req.fromMobile) + ")" +
+        (req.pss ? ' • PSS: <span class="text-blue-900">' + p14Esc(req.pss) + "</span>" : "") +
+        '<div class="text-[10px] text-slate-500 font-normal mt-0.5">Requested: ' + p14Esc(req.timeFormatted || "") + "</div>" +
+      '</div>' +
+      simopsHtml +
+      '<div class="space-y-1.5 max-h-56 overflow-y-auto pr-1">' + listHtml + "</div>";
+
+    actions.innerHTML =
+      '<button type="button" id="p14AcceptBtn" onclick="p14AcceptIncomingTransfer(\'' + req.id + '\')" class="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl shadow">✅ PTW Receive</button>' +
+      '<button type="button" id="p14RejectBtn" onclick="p14RejectIncomingTransfer(\'' + req.id + '\')" class="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-extrabold rounded-xl shadow">❌ Reject</button>';
+  }
+
+  window.p14MinimizeReceiveModal = function () {
+    p14PostReceiveData = null;
+    p14MinimizedReqId = p14ActiveReceiveReqId;
+    var m = document.getElementById("p14ReceiveModal");
+    if (m) m.classList.add("hidden");
+  };
+
+  window.p14AcceptIncomingTransfer = function (reqId) {
+    if (p14IsActing || !currentUserProfile) return;
+    var req = p14TransfersMap[reqId];
+    if (!req || req.status !== "PENDING") return;
+
+    p14IsActing = true;
+    var btn = document.getElementById("p14AcceptBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Receiving..."; }
+
+    var now = Date.now();
+    var tStr = formatTpcodlDateTime(now);
+    var updates = {};
+    var receivedSnaps = [];
+
+    (req.ptwSnapshots || []).forEach(function (s) {
+      var live = ptwsMap[s.id];
+      if (!live || live.status !== "ACTIVE") return;
+
+      var hist = Array.isArray(live.handoverHistory) ? live.handoverHistory.slice() : [];
+      hist.push({
+        fromUid: req.fromUid,
+        fromName: req.fromName,
+        fromMobile: req.fromMobile || "",
+        toUid: currentUserProfile.uid,
+        toName: currentUserProfile.fullName,
+        toMobile: p14NormMobile(currentUserProfile.mobile),
+        pss: req.pss || currentUserProfile.pss || "",
+        requestedAt: req.createdAt || now,
+        acceptedAt: now,
+        timeFormatted: tStr
+      });
+
+      updates["ptws/" + s.id + "/currentOwnerUid"] = currentUserProfile.uid;
+      updates["ptws/" + s.id + "/currentOwnerName"] = currentUserProfile.fullName;
+      updates["ptws/" + s.id + "/currentOwnerMobile"] = p14NormMobile(currentUserProfile.mobile);
+      updates["ptws/" + s.id + "/currentOwnerPss"] = req.pss || currentUserProfile.pss || "";
+      updates["ptws/" + s.id + "/lastTransferredAt"] = now;
+      updates["ptws/" + s.id + "/lastTransferredFormatted"] = tStr;
+      updates["ptws/" + s.id + "/handoverHistory"] = hist;
+      updates["ptws/" + s.id + "/pendingTransferId"] = null;
+      updates["ptws/" + s.id + "/pendingTransferToUid"] = null;
+      updates["ptws/" + s.id + "/pendingTransferToName"] = null;
+      receivedSnaps.push(s);
+    });
+
+    updates["ptw_transfers/" + reqId + "/status"] = "ACCEPTED";
+    updates["ptw_transfers/" + reqId + "/acceptedAt"] = now;
+    updates["ptw_transfers/" + reqId + "/acceptedTimeFormatted"] = tStr;
+    updates["ptw_transfers/" + reqId + "/acceptedByUid"] = currentUserProfile.uid;
+    updates["ptw_transfers/" + reqId + "/acceptedByName"] = currentUserProfile.fullName;
+
+    db.ref("/")
+      .update(updates)
+      .then(function () {
+        var codes = receivedSnaps.map(function (s) { return "#" + s.ptwCode; }).join(", ");
+        db.ref("notifications").push().set({
+          type: "PTW_TRANSFER_ACCEPTED",
+          message: "PTW Handover RECEIVED (" + (codes || "0 active") + ") by " + currentUserProfile.fullName + " from " + req.fromName,
+          timeFormatted: tStr,
+          createdAt: now
+        });
+
+        p14MinimizedReqId = null;
+        if (receivedSnaps.length) {
+          p14PostReceiveData = { req: req, snaps: receivedSnaps, timeFormatted: tStr };
+          p14RenderPostReceiveView();
+        } else {
+          p14PostReceiveData = null;
+          document.getElementById("p14ReceiveModal").classList.add("hidden");
+          alert("Selected PTWs were already closed.");
+          p14CheckIncomingPopup(false);
+        }
+      })
+      .catch(function (err) {
+        alert("PTW Receive Error: " + err.message);
+      })
+      .finally(function () {
+        p14IsActing = false;
+      });
+  };
+
+  function p14RenderPostReceiveView() {
+    var d = p14PostReceiveData;
+    if (!d) return;
+    var sub = document.getElementById("p14ReceiveSubtitle");
+    var body = document.getElementById("p14ReceiveBody");
+    var actions = document.getElementById("p14ReceiveActions");
+    if (sub) sub.textContent = "Handover Completed — You can now Close or Re-Transfer these PTWs";
+
+    var waButtons = d.snaps.map(function (s) {
+      var mob = p14NormMobile(s.receiverMobile);
+      var msg =
+        "TPCODL LT LINE PTW HANDOVER UPDATE\n" +
+        "PTW Code: " + s.ptwCode + " (Same Code Valid)\n" +
+        "Sec: " + s.section + " | Feeder: " + s.feeder + "\n" +
+        "New Duty Officer: " + currentUserProfile.fullName + " (" + p14NormMobile(currentUserProfile.mobile) + ")\n" +
+        "Handed Over By: " + d.req.fromName + "\n" +
+        "Time: " + d.timeFormatted;
+      var waUrl = "https://wa.me/91" + mob + "?text=" + encodeURIComponent(msg);
+      return (
+        '<div class="p14-subcard rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">' +
+          '<div><b>PTW #' + p14Esc(s.ptwCode) + '</b> — ' + p14Esc(s.receiverName) + ' (' + p14Esc(mob) + ')</div>' +
+          (mob.length === 10
+            ? '<a href="' + waUrl + '" target="_blank" rel="noopener" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[11px]">WhatsApp Receiver</a>'
+            : '') +
+        '</div>'
+      );
+    }).join("");
+
+    body.innerHTML =
+      '<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 font-bold">' +
+        '✅ ' + d.snaps.length + ' PTW(s) successfully received from ' + p14Esc(d.req.fromName) + '!<br/>' +
+        '<span class="font-normal text-[11px]">Aap ab inhe PTW Monitor se Close, Recover, ya aage Transfer kar sakte hain.</span>' +
+      '</div>' +
+      '<div class="space-y-1.5">' +
+        '<div class="font-bold text-slate-600">Optional: Inform Field Receiver on WhatsApp</div>' +
+        waButtons +
+      '</div>';
+
+    actions.innerHTML =
+      '<button type="button" onclick="p14FinishPostReceive()" class="w-full py-2.5 bg-blue-800 hover:bg-blue-900 text-white font-extrabold rounded-xl shadow">Done — Open PTW Monitor</button>';
+  }
+
+  window.p14FinishPostReceive = function () {
+    p14PostReceiveData = null;
+    document.getElementById("p14ReceiveModal").classList.add("hidden");
+    if (typeof switchMainTab === "function") switchMainTab("ptwList");
+    if (typeof setPtwTab === "function") setPtwTab("ACTIVE");
+    p14CheckIncomingPopup(false);
+  };
+
+  window.p14RejectIncomingTransfer = function (reqId) {
+    if (p14IsActing || !currentUserProfile) return;
+    var req = p14TransfersMap[reqId];
+    if (!req || req.status !== "PENDING") return;
+    if (!confirm("Reject PTW handover request from " + req.fromName + "?")) return;
+
+    p14IsActing = true;
+    var now = Date.now();
+    var tStr = formatTpcodlDateTime(now);
+    var updates = {};
+    updates["ptw_transfers/" + reqId + "/status"] = "REJECTED";
+    updates["ptw_transfers/" + reqId + "/rejectedAt"] = now;
+    updates["ptw_transfers/" + reqId + "/rejectedByUid"] = currentUserProfile.uid;
+    updates["ptw_transfers/" + reqId + "/rejectedByName"] = currentUserProfile.fullName;
+
+    (req.ptwIds || []).forEach(function (pid) {
+      if (ptwsMap[pid] && ptwsMap[pid].pendingTransferId === reqId) {
+        updates["ptws/" + pid + "/pendingTransferId"] = null;
+        updates["ptws/" + pid + "/pendingTransferToUid"] = null;
+        updates["ptws/" + pid + "/pendingTransferToName"] = null;
+      }
+    });
+
+    db.ref("/")
+      .update(updates)
+      .then(function () {
+        db.ref("notifications").push().set({
+          type: "PTW_TRANSFER_REJECTED",
+          message: "PTW Transfer Request rejected by " + currentUserProfile.fullName + " (returned to " + req.fromName + ")",
+          timeFormatted: tStr,
+          createdAt: now
+        });
+        document.getElementById("p14ReceiveModal").classList.add("hidden");
+        p14CheckIncomingPopup(false);
+      })
+      .catch(function (err) {
+        alert("Reject Error: " + err.message);
+      })
+      .finally(function () {
+        p14IsActing = false;
+      });
+  };
+
+  // ---------- 11. SUPER ADMIN EMERGENCY RE-ASSIGN ----------
+  window.p14OpenAdminReassignModal = function (ptwId) {
+    if (!isSuperAdmin()) return;
+    var p = ptwsMap[ptwId];
+    if (!p || p.status !== "ACTIVE") return;
+    p14EnsureModals();
+
+    document.getElementById("p14ReassignPtwId").value = ptwId;
+    document.getElementById("p14ReassignPtwInfo").textContent =
+      "PTW #" + p.ptwCode + " | " + p.section + " (" + p.feeder + ") | Current Holder: " + window.p14GetCurrentOwnerName(p);
+
+    var sel = document.getElementById("p14ReassignUserSelect");
+    var members = p14GetApprovedUsers().sort(function (a, b) {
+      return (a.fullName || "").localeCompare(b.fullName || "");
+    });
+    sel.innerHTML =
+      '<option value="">-- Select New Duty Member --</option>' +
+      members.map(function (u) {
+        var extra = u.pss ? " [PSS: " + u.pss + "]" : " [" + (u.section || "-") + "]";
+        return '<option value="' + p14Esc(u.uid) + '">' + p14Esc(u.fullName + " — " + u.mobile + extra) + "</option>";
+      }).join("");
+
+    document.getElementById("p14AdminReassignModal").classList.remove("hidden");
+  };
+
+  window.p14SubmitAdminReassign = function (e) {
+    if (e) e.preventDefault();
+    if (!isSuperAdmin()) return;
+    var ptwId = document.getElementById("p14ReassignPtwId").value;
+    var targetUid = document.getElementById("p14ReassignUserSelect").value;
+    var p = ptwsMap[ptwId];
+    var target = usersMap[targetUid];
+    if (!p || p.status !== "ACTIVE" || !target) return;
+
+    var prevName = window.p14GetCurrentOwnerName(p);
+    var prevUid = window.p14GetCurrentOwnerUid(p);
+    var now = Date.now();
+    var tStr = formatTpcodlDateTime(now);
+
+    var hist = Array.isArray(p.handoverHistory) ? p.handoverHistory.slice() : [];
+    hist.push({
+      fromUid: prevUid,
+      fromName: prevName,
+      toUid: target.uid,
+      toName: target.fullName,
+      toMobile: p14NormMobile(target.mobile),
+      pss: target.pss || p.substation || "",
+      requestedAt: now,
+      acceptedAt: now,
+      timeFormatted: tStr,
+      adminReassignBy: currentUserProfile.fullName
+    });
+
+    var updates = {};
+    updates["ptws/" + ptwId + "/currentOwnerUid"] = target.uid;
+    updates["ptws/" + ptwId + "/currentOwnerName"] = target.fullName;
+    updates["ptws/" + ptwId + "/currentOwnerMobile"] = p14NormMobile(target.mobile);
+    updates["ptws/" + ptwId + "/currentOwnerPss"] = target.pss || p.substation || "";
+    updates["ptws/" + ptwId + "/lastTransferredAt"] = now;
+    updates["ptws/" + ptwId + "/lastTransferredFormatted"] = tStr;
+    updates["ptws/" + ptwId + "/handoverHistory"] = hist;
+    updates["ptws/" + ptwId + "/pendingTransferId"] = null;
+    updates["ptws/" + ptwId + "/pendingTransferToUid"] = null;
+    updates["ptws/" + ptwId + "/pendingTransferToName"] = null;
+
+    db.ref("/")
+      .update(updates)
+      .then(function () {
+        db.ref("audit_logs").push().set({
+          action: "PTW_ADMIN_REASSIGN",
+          ptwId: ptwId,
+          ptwCode: p.ptwCode,
+          targetName: target.fullName,
+          targetMobile: target.mobile,
+          originalIssuerName: prevName,
+          superAdminUid: currentUserProfile.uid,
+          superAdminName: currentUserProfile.fullName,
+          createdAt: now,
+          timeFormatted: tStr
+        });
+        db.ref("notifications").push().set({
+          type: "PTW_ADMIN_REASSIGN",
+          message: "PTW #" + p.ptwCode + " re-assigned from " + prevName + " to " + target.fullName + " by Super Admin",
+          timeFormatted: tStr,
+          createdAt: now
+        });
+        document.getElementById("p14AdminReassignModal").classList.add("hidden");
+        alert("✅ PTW #" + p.ptwCode + " re-assigned to " + target.fullName + "!");
+      })
+      .catch(function (err) {
+        alert("Re-Assign Error: " + err.message);
+      });
+  };
+
+  // ---------- 12. HOOK EXISTING RENDERERS & EXPORTS ----------
+  var origRenderProfileBox = window.renderProfileBox;
+  window.renderProfileBox = function () {
+    if (typeof origRenderProfileBox === "function") origRenderProfileBox.apply(this, arguments);
+    var box = document.getElementById("profileInfoBox");
+    if (box && currentUserProfile && !box.querySelector(".p14-prof-pss-row")) {
+      var d = document.createElement("div");
+      d.className = "p14-prof-pss-row";
+      d.innerHTML = "<b>Assigned PSS:</b> " + p14Esc(currentUserProfile.pss || "Not Assigned");
+      box.appendChild(d);
+    }
+    p14PopulateProfilePssDropdown();
+  };
+
+  var origRenderAdminUsers = window.renderAdminUsers;
+  window.renderAdminUsers = function () {
+    if (typeof origRenderAdminUsers === "function") origRenderAdminUsers.apply(this, arguments);
+    p14EnhanceAdminUsersTable();
+    p14RenderAdminToggleState();
+  };
+
+  var origRenderPtwTable = window.renderPtwTable;
+  window.renderPtwTable = function () {
+    if (typeof origRenderPtwTable === "function") origRenderPtwTable.apply(this, arguments);
+    p14UpdateTransferBadge();
+
+    var tbody = document.getElementById("ptwTableBody");
+    if (!tbody) return;
+    var rows = tbody.querySelectorAll("tr");
+    Array.prototype.forEach.call(rows, function (tr) {
+      var viewBtn = tr.querySelector('button[onclick*="openPtwDetailModal"]');
+      if (!viewBtn) return;
+      var m = (viewBtn.getAttribute("onclick") || "").match(/openPtwDetailModal\('([^']+)'\)/);
+      if (!m) return;
+      var p = ptwsMap[m[1]];
+      if (!p) return;
+
+      var tds = tr.querySelectorAll("td");
+      // Show Current Holder & Handover status in Issuer/Lineman column (3rd td)
+      if (tds[2] && p.currentOwnerName && p.currentOwnerUid !== p.issuerUid && !tds[2].querySelector(".p14-holder-line")) {
+        var hl = document.createElement("div");
+        hl.className = "p14-holder-line text-[10px] font-bold text-indigo-700 mt-0.5";
+        hl.innerHTML = "🔄 Holder: " + p14Esc(p.currentOwnerName) + (window.p14IsCurrentOwner(p) ? ' <span class="bg-indigo-100 text-indigo-800 px-1 rounded">YOU</span>' : "");
+        tds[2].appendChild(hl);
+      }
+
+      // Show Pending Handover badge in Status column (5th td)
+      if (tds[4] && p.pendingTransferId && !tds[4].querySelector(".p14-pend-badge")) {
+        var pb = document.createElement("div");
+        pb.className = "p14-pend-badge text-[9px] font-extrabold text-amber-700 mt-0.5";
+        pb.textContent = "⏳ Handover → " + (p.pendingTransferToName || "Pending");
+        tds[4].appendChild(pb);
+      }
+
+      // Add Super Admin Re-Assign button on ACTIVE PTWs (6th td)
+      if (tds[5] && p.status === "ACTIVE" && isSuperAdmin() && !tds[5].querySelector(".p14-reassign-btn")) {
+        var rb = document.createElement("button");
+        rb.type = "button";
+        rb.className = "p14-reassign-btn px-2 py-1 bg-indigo-100 hover:bg-indigo-700 text-indigo-900 hover:text-white rounded font-bold";
+        rb.title = "Super Admin Emergency Re-Assign";
+        rb.textContent = "🔁 Re-Assign";
+        rb.onclick = function () { window.p14OpenAdminReassignModal(p.id); };
+        tds[5].appendChild(document.createTextNode(" "));
+        tds[5].appendChild(rb);
+      }
+    });
+  };
+
+  var origOpenPtwDetailModal = window.openPtwDetailModal;
+  window.openPtwDetailModal = function (id) {
+    if (typeof origOpenPtwDetailModal === "function") origOpenPtwDetailModal.apply(this, arguments);
+    var p = ptwsMap[id];
+    if (!p) return;
+
+    var detailEl = document.getElementById("ptwDetailContent");
+    if (detailEl && p.currentOwnerName && !detailEl.querySelector(".p14-detail-holder")) {
+      var hd = document.createElement("div");
+      hd.className = "p14-detail-holder text-indigo-800 font-bold";
+      hd.innerHTML = "<b>Current Holder (Transferred To):</b> " + p14Esc(p.currentOwnerName) + (p.currentOwnerPss ? " (PSS: " + p14Esc(p.currentOwnerPss) + ")" : "");
+      detailEl.appendChild(hd);
+    }
+
+    var tl = document.getElementById("ptwTimelineContainer");
+    if (tl && Array.isArray(p.handoverHistory) && p.handoverHistory.length) {
+      var histHtml = p.handoverHistory.map(function (h, idx) {
+        return (
+          '<div class="p-2 rounded bg-indigo-50 border border-indigo-200 text-indigo-950">' +
+            '<b>🔄 HANDOVER #' + (idx + 1) + ':</b> ' + p14Esc(h.fromName) + ' → <b>' + p14Esc(h.toName) + '</b>' +
+            (h.pss ? ' (PSS: ' + p14Esc(h.pss) + ')' : '') +
+            ' • ' + p14Esc(h.timeFormatted || "") +
+            (h.adminReassignBy ? ' <span class="text-purple-700 font-bold">[Admin Re-Assign by ' + p14Esc(h.adminReassignBy) + ']</span>' : '') +
+          '</div>'
+        );
+      }).join("");
+      var wrap = document.createElement("div");
+      wrap.className = "space-y-1";
+      wrap.innerHTML = histHtml;
+      if (tl.children.length > 1) tl.insertBefore(wrap, tl.children[1]);
+      else tl.appendChild(wrap);
+    }
+  };
+
+  var origRenderRecoveryList = window.renderRecoveryList;
+  window.renderRecoveryList = function () {
+    if (typeof origRenderRecoveryList === "function") origRenderRecoveryList.apply(this, arguments);
+    p14UpdateTransferBadge();
+  };
+
+  // Enrich Excel / CSV / PDF exports with Transfer History & Current Holder
+  function p14BuildExportRows() {
+    return Object.values(ptwsMap || {}).map(function (p) {
+      var hist = Array.isArray(p.handoverHistory) ? p.handoverHistory : [];
+      var histText = hist.map(function (h) {
+        return h.fromName + " -> " + h.toName + " (" + (h.timeFormatted || "") + ")";
+      }).join(" | ");
+      var row = Object.assign({}, p);
+      row.Original_Issuer = p.issuerName || "";
+      row.Current_Holder_Transferred_To = p.currentOwnerName || p.issuerName || "";
+      row.Transfer_Count = hist.length;
+      row.Transfer_History = histText || "None";
+      return row;
+    });
+  }
+
+  window.exportReportExcel = function () {
+    var ws = XLSX.utils.json_to_sheet(p14BuildExportRows());
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Kendrapara_PTW");
+    XLSX.writeFile(wb, "TPCODL_Kendrapara_PTW_" + Date.now() + ".xlsx");
+  };
+
+  window.exportReportCsv = function () {
+    var ws = XLSX.utils.json_to_sheet(p14BuildExportRows());
+    var csv = XLSX.utils.sheet_to_csv(ws);
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = "TPCODL_Kendrapara_PTW_" + Date.now() + ".csv";
+    a.click();
+  };
+
+  window.exportReportPdf = function () {
+    var doc = new window.jspdf.jsPDF({ orientation: "landscape" });
+    doc.text("TPCODL KENDRAPARA DIVISION - PTW REPORT (WITH SHIFT TRANSFERS)", 14, 14);
+    doc.autoTable({
+      startY: 20,
+      head: [["Code", "Section", "Feeder", "Original Issuer", "Transferred To / Holder", "Lineman", "Issued", "Closed By", "Status"]],
+      body: Object.values(ptwsMap || {}).map(function (p) {
+        return [
+          p.ptwCode,
+          p.section,
+          p.feeder,
+          p.issuerName || "-",
+          p.currentOwnerName || "-",
+          p.receiverName || "-",
+          p.issuedTimeFormatted || "-",
+          p.closedByName || "-",
+          p.status || "-"
+        ];
+      })
+    });
+    doc.save("TPCODL_Kendrapara_PTW_" + Date.now() + ".pdf");
+  };
+
+  // ---------- 13. LIVE LISTENERS & BOOTSTRAP ----------
+  function p14AttachListeners() {
+    if (p14ListenersAttached) return;
+    p14ListenersAttached = true;
+
+    // 1. Admin Dropdown ON/OFF Toggle
+    db.ref("system/ptwTransferDropdownEnabled").on("value", function (s) {
+      p14DropdownEnabled = s.val() === true;
+      p14RenderAdminToggleState();
+    }, function () {});
+
+    // 2. Live PTW Transfers Feed
+    db.ref("ptw_transfers").on("value", function (s) {
+      p14TransfersMap = s.val() || {};
+      p14UpdateTransferBadge();
+      p14CheckIncomingPopup(false);
+    }, function () {});
+
+    // 3. Auto-discover PSS master data from organization & common paths
+    ["organization/pss", "organization/pssList", "pss", "pss_list", "master_pss", "masters/pss", "system/pss", "settings/pss", "dropdowns/pss", "ptw_masters/pss"].forEach(function (path) {
+      db.ref(path).on("value", function (s) {
+        var val = s.val();
+        if (val) {
+          p14PssSources[path] = val;
+          p14PopulateProfilePssDropdown();
+        }
+      }, function () {});
+    });
+  }
+
+  var origStartLive = window.startLiveListeners;
+  window.startLiveListeners = function () {
+    if (typeof origStartLive === "function") origStartLive.apply(this, arguments);
+    p14InjectStyles();
+    p14EnsureActionBarButton();
+    p14EnsurePendingBanner();
+    p14EnsureProfilePssCard();
+    p14EnsureAdminToggleCard();
+    p14EnsureModals();
+    p14AttachListeners();
+    p14UpdateTransferBadge();
+    p14RenderAdminToggleState();
+    p14PopulateProfilePssDropdown();
+    p14CheckIncomingPopup(false);
+  };
+
+  var origLogout = window.handleLogout;
+  window.handleLogout = function () {
+    p14ListenersAttached = false;
+    p14MinimizedReqId = null;
+    p14PostReceiveData = null;
+    try { db.ref("system/ptwTransferDropdownEnabled").off(); } catch (e) {}
+    try { db.ref("ptw_transfers").off(); } catch (e) {}
+    if (typeof origLogout === "function") origLogout.apply(this, arguments);
+  };
+
+  // Fallback init if user is already authenticated when script runs
+  function p14Init() {
+    p14InjectStyles();
+    p14EnsureActionBarButton();
+    p14EnsurePendingBanner();
+    p14EnsureProfilePssCard();
+    p14EnsureAdminToggleCard();
+    p14EnsureModals();
+    if (currentUserProfile) {
+      p14AttachListeners();
+      p14UpdateTransferBadge();
+      p14RenderAdminToggleState();
+      p14PopulateProfilePssDropdown();
+      p14CheckIncomingPopup(false);
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", p14Init);
+  } else {
+    p14Init();
+  }
+})();
 </script>
 </body>
 </html>
