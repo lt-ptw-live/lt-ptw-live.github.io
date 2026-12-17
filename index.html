@@ -8771,6 +8771,332 @@ function renderPowerBiAnalytics() {
     p16Boot();
   }
 })();
+  // =========================================================================
+// PART 17: SAFETY PANEL TITLE + LEADERBOARD HORIZONTAL BANNER UPLOAD/DISPLAY
+// =========================================================================
+(function () {
+  if (window.__p17SafetyBannerLoaded) return;
+  window.__p17SafetyBannerLoaded = true;
+
+  var p17BannerObj = null;
+  var p17PendingData = null;
+  var p17PendingName = "";
+  var p17PendingSize = 0;
+  var p17CurrentDisplaySrc = "";
+  var p17CurrentDisplayTitle = "Safety Leaderboard Banner";
+  var p17ListenerUid = null;
+  var p17IsSaving = false;
+
+  function p17Esc(s) {
+    return typeof escapeHtml === "function"
+      ? escapeHtml(String(s == null ? "" : s))
+      : String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+  }
+
+  function p17IsAdmin() {
+    if (typeof isSuperAdmin === "function" && isSuperAdmin()) return true;
+    return !!(typeof currentUserProfile !== "undefined" && currentUserProfile && currentUserProfile.role === "super_admin");
+  }
+
+  // 1. Rename header to strictly "SAFETY PANEL"
+  function p17RenameSafetyHeader() {
+    var sec = document.getElementById("sec_safety");
+    if (!sec) return;
+
+    var h2 = sec.querySelector("h2");
+    if (h2 && /NEAR-MISS|SURAKSHA\s+VIRAM/i.test(h2.textContent || "")) {
+      h2.innerHTML = '<i class="fa-solid fa-helmet-safety text-yellow-400 mr-2"></i>SAFETY PANEL';
+    }
+
+    if (h2 && h2.parentNode) {
+      var subP = h2.parentNode.querySelector("p");
+      if (subP && /Near-Miss|Suraksha\s+Viram/i.test(subP.textContent || "")) {
+        subP.textContent = "Official TPCODL Safety Broadcasts & Advisories";
+      }
+    }
+
+    var det = document.getElementById("safDetails");
+    if (det && /Near-Miss|Suraksha\s+Viram/i.test(det.placeholder || "")) {
+      det.placeholder = "Enter complete safety report details and preventive guidance...";
+    }
+  }
+
+  // 2. Inject Leaderboard Banner Display + Super Admin Banner Uploader
+  function p17InjectContainers() {
+    var sec = document.getElementById("sec_safety");
+    if (!sec) return;
+
+    // A) Horizontal Leaderboard Banner Display (right below the top SAFETY PANEL header)
+    if (!document.getElementById("p17LeaderboardDisplay")) {
+      var disp = document.createElement("div");
+      disp.id = "p17LeaderboardDisplay";
+      disp.className = "hidden";
+      var firstHeader = sec.firstElementChild;
+      if (firstHeader && firstHeader.nextSibling) {
+        sec.insertBefore(disp, firstHeader.nextSibling);
+      } else {
+        sec.appendChild(disp);
+      }
+    }
+
+    // B) Super Admin Banner Upload Card (inside #safetyAdminPanel — strictly Super Admin only)
+    var adminPanel = document.getElementById("safetyAdminPanel");
+    if (adminPanel && !document.getElementById("p17AdminBannerCard")) {
+      var card = document.createElement("div");
+      card.id = "p17AdminBannerCard";
+      card.className = "bg-white rounded-xl border border-indigo-200 shadow-sm p-4 text-xs space-y-3";
+      card.innerHTML =
+        '<div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2">' +
+          '<div>' +
+            '<h3 class="font-extrabold text-blue-950 text-sm"><i class="fa-solid fa-panorama text-indigo-600 mr-1.5"></i>Leaderboard Horizontal Banner (Upload / Change)</h3>' +
+            '<p class="text-[11px] text-slate-500">Recommended wide horizontal size: <b>1200 × 250 px</b> ya <b>728 × 90 px</b> (JPG, PNG, WEBP • Max 1 MB).</p>' +
+          '</div>' +
+          '<span id="p17BannerStatusBadge" class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-bold text-[10px]">NO BANNER</span>' +
+        '</div>' +
+
+        '<div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">' +
+          '<input type="file" id="p17BannerFileInput" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onchange="p17HandleBannerFile(this)" class="sm:col-span-2 w-full border border-dashed border-indigo-300 bg-indigo-50/40 rounded-lg px-3 py-2 text-xs file:mr-3 file:py-1 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-bold file:bg-indigo-900 file:text-white hover:file:bg-indigo-800" />' +
+          '<select id="p17BannerFitSelect" class="border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-bold text-xs">' +
+            '<option value="contain">Fit Full Banner (No Crop)</option>' +
+            '<option value="cover">Wide Strip Fill (Edge-to-Edge)</option>' +
+          '</select>' +
+        '</div>' +
+
+        '<div id="p17BannerErr" class="hidden text-red-600 font-bold text-[11px]"></div>' +
+
+        '<div id="p17BannerPreviewWrap" class="hidden space-y-1.5">' +
+          '<div class="text-[11px] font-bold text-indigo-900">Horizontal Leaderboard Preview:</div>' +
+          '<div class="w-full rounded-xl overflow-hidden border border-indigo-200 bg-slate-50">' +
+            '<img id="p17BannerPreviewImg" src="" alt="Banner Preview" class="w-full max-h-40 object-contain mx-auto block" />' +
+          '</div>' +
+          '<div id="p17BannerFileMeta" class="text-[10px] text-slate-500 font-semibold"></div>' +
+        '</div>' +
+
+        '<div class="flex flex-wrap items-center gap-2 pt-1">' +
+          '<button type="button" id="p17BtnSaveBanner" onclick="p17SaveLeaderboardBanner()" class="px-4 py-2 bg-indigo-900 hover:bg-indigo-800 text-white font-extrabold rounded-lg shadow"><i class="fa-solid fa-cloud-arrow-up mr-1.5"></i>Upload &amp; Publish Banner</button>' +
+          '<button type="button" id="p17BtnRemoveBanner" onclick="p17RemoveLeaderboardBanner()" class="hidden px-3.5 py-2 bg-red-100 hover:bg-red-600 text-red-700 hover:text-white font-bold rounded-lg"><i class="fa-solid fa-trash mr-1"></i>Remove Banner</button>' +
+        '</div>';
+
+      adminPanel.insertBefore(card, adminPanel.firstChild);
+    }
+  }
+
+  window.p17HandleBannerFile = function (input) {
+    var errEl = document.getElementById("p17BannerErr");
+    var wrap = document.getElementById("p17BannerPreviewWrap");
+    if (errEl) { errEl.classList.add("hidden"); errEl.textContent = ""; }
+
+    if (!input || !input.files || !input.files[0]) {
+      p17PendingData = null;
+      p17PendingName = "";
+      p17PendingSize = 0;
+      if (wrap) wrap.classList.add("hidden");
+      return;
+    }
+
+    var file = input.files[0];
+    var allowedTypes = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
+    var allowedExt = /\.(jpe?g|png|webp)$/i;
+    if (allowedTypes.indexOf(file.type) === -1 || !allowedExt.test(file.name)) {
+      if (errEl) {
+        errEl.textContent = "Invalid format! Sirf JPG, JPEG, PNG ya WEBP image upload karein.";
+        errEl.classList.remove("hidden");
+      }
+      input.value = "";
+      return;
+    }
+    if (file.size > 1048576) {
+      if (errEl) {
+        errEl.textContent = "File badi hai (" + (file.size / 1024).toFixed(1) + " KB)! Maximum 1 MB (1024 KB) allowed hai.";
+        errEl.classList.remove("hidden");
+      }
+      input.value = "";
+      return;
+    }
+
+    var reader = new FileReader();
+    reader.onload = function (ev) {
+      p17PendingData = ev.target.result;
+      p17PendingName = file.name;
+      p17PendingSize = file.size;
+      var img = document.getElementById("p17BannerPreviewImg");
+      var meta = document.getElementById("p17BannerFileMeta");
+      if (img) img.src = p17PendingData;
+      if (meta) meta.textContent = file.name + " • " + (file.size / 1024).toFixed(1) + " KB • Ready to Publish";
+      if (wrap) wrap.classList.remove("hidden");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  window.p17SaveLeaderboardBanner = function () {
+    if (!p17IsAdmin()) {
+      alert("Sirf Super Admin hi Safety Leaderboard Banner upload kar sakta hai.");
+      return;
+    }
+    if (p17IsSaving) return;
+
+    var fitSel = document.getElementById("p17BannerFitSelect");
+    var fitMode = fitSel ? fitSel.value : "contain";
+
+    var imgToSave = p17PendingData || (p17BannerObj && p17BannerObj.imageData) || null;
+    if (!imgToSave) {
+      alert("Pehle ek horizontal banner image select karein.");
+      return;
+    }
+
+    p17IsSaving = true;
+    var btn = document.getElementById("p17BtnSaveBanner");
+    if (btn) { btn.disabled = true; btn.textContent = "Uploading..."; }
+
+    var payload = {
+      imageData: imgToSave,
+      imageName: p17PendingData ? p17PendingName : ((p17BannerObj && p17BannerObj.imageName) || "leaderboard-banner"),
+      imageSize: p17PendingData ? p17PendingSize : ((p17BannerObj && p17BannerObj.imageSize) || 0),
+      fitMode: fitMode,
+      updatedAt: Date.now(),
+      updatedBy: (currentUserProfile && currentUserProfile.fullName) || "Super Admin"
+    };
+
+    db.ref("system/safetyLeaderboardBanner").set(payload).then(function () {
+      p17PendingData = null;
+      p17PendingName = "";
+      p17PendingSize = 0;
+      var inp = document.getElementById("p17BannerFileInput");
+      if (inp) inp.value = "";
+      var wrap = document.getElementById("p17BannerPreviewWrap");
+      if (wrap) wrap.classList.add("hidden");
+      alert("✅ Safety Panel Leaderboard Horizontal Banner live publish ho gaya!");
+    }).catch(function (err) {
+      alert("Banner Upload Error: " + err.message);
+    }).finally(function () {
+      p17IsSaving = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-up mr-1.5"></i>Upload &amp; Publish Banner';
+      }
+    });
+  };
+
+  window.p17RemoveLeaderboardBanner = function () {
+    if (!p17IsAdmin()) return;
+    if (!confirm("Uploaded Safety Leaderboard Horizontal Banner ko remove karna hai?")) return;
+    db.ref("system/safetyLeaderboardBanner").remove().then(function () {
+      alert("Leaderboard Banner remove ho gaya.");
+    }).catch(function (err) {
+      alert("Remove Error: " + err.message);
+    });
+  };
+
+  window.p17OpenBannerZoom = function () {
+    if (!p17CurrentDisplaySrc) return;
+    if (typeof openSafetyImagePreview === "function") {
+      openSafetyImagePreview(p17CurrentDisplaySrc, p17CurrentDisplayTitle);
+    }
+  };
+
+  // 3. Render the Horizontal Leaderboard Banner (Dedicated Upload -> fallback to Latest Published Report Image)
+  function p17RenderLeaderboardBanner() {
+    var disp = document.getElementById("p17LeaderboardDisplay");
+    if (!disp) return;
+
+    var src = "";
+    var title = "Safety Panel Banner";
+    var fitMode = "contain";
+    var isDedicated = false;
+
+    if (p17BannerObj && p17BannerObj.imageData) {
+      src = p17BannerObj.imageData;
+      title = p17BannerObj.imageName || "Safety Panel Leaderboard Banner";
+      fitMode = p17BannerObj.fitMode === "cover" ? "cover" : "contain";
+      isDedicated = true;
+    } else if (typeof safetyReportsMap !== "undefined" && safetyReportsMap) {
+      var publishedWithImg = Object.values(safetyReportsMap)
+        .filter(function (r) { return r && (!r.status || r.status === "PUBLISHED") && r.imageData; })
+        .sort(function (a, b) { return (b.publishedAt || b.createdAt || 0) - (a.publishedAt || a.createdAt || 0); });
+      if (publishedWithImg.length) {
+        src = publishedWithImg[0].imageData;
+        title = publishedWithImg[0].topic || "Safety Broadcast Banner";
+      }
+    }
+
+    p17CurrentDisplaySrc = src;
+    p17CurrentDisplayTitle = title;
+
+    var remBtn = document.getElementById("p17BtnRemoveBanner");
+    var badge = document.getElementById("p17BannerStatusBadge");
+    var fitSel = document.getElementById("p17BannerFitSelect");
+    if (remBtn) remBtn.classList.toggle("hidden", !isDedicated);
+    if (fitSel && isDedicated && !p17PendingData) fitSel.value = fitMode;
+    if (badge) {
+      if (isDedicated) {
+        badge.className = "px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[10px]";
+        badge.textContent = "LIVE BANNER ACTIVE";
+      } else if (src) {
+        badge.className = "px-2 py-0.5 rounded bg-sky-100 text-sky-900 font-bold text-[10px]";
+        badge.textContent = "SHOWING LATEST REPORT IMAGE";
+      } else {
+        badge.className = "px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-bold text-[10px]";
+        badge.textContent = "NO BANNER";
+      }
+    }
+
+    if (!src) {
+      disp.classList.add("hidden");
+      disp.innerHTML = "";
+      return;
+    }
+
+    var imgCls = fitMode === "cover"
+      ? "w-full h-24 sm:h-32 md:h-40 lg:h-44 object-cover object-center block"
+      : "w-full h-auto max-h-36 sm:max-h-44 md:max-h-52 object-contain mx-auto block";
+
+    disp.className = "w-full rounded-xl overflow-hidden border border-blue-200 bg-white shadow-md";
+    disp.innerHTML =
+      '<div onclick="p17OpenBannerZoom()" title="Click to view full banner" class="relative w-full bg-gradient-to-r from-slate-50 via-white to-slate-50 cursor-pointer group">' +
+        '<img src="' + src + '" alt="' + p17Esc(title) + '" class="' + imgCls + '" />' +
+        '<span class="opacity-0 group-hover:opacity-100 transition absolute bottom-2 right-2 px-2.5 py-1 rounded-full bg-blue-950/80 text-white text-[10px] font-bold shadow"><i class="fa-solid fa-magnifying-glass-plus mr-1"></i>Zoom Banner</span>' +
+      '</div>';
+  }
+
+  // Wrap renderSafetyFeed so banner stays live with Safety Reports
+  var origRenderSafety = window.renderSafetyFeed;
+  if (typeof origRenderSafety === "function") {
+    window.renderSafetyFeed = function () {
+      origRenderSafety.apply(this, arguments);
+      p17RenameSafetyHeader();
+      p17InjectContainers();
+      p17RenderLeaderboardBanner();
+    };
+  }
+
+  function p17EnsureListener() {
+    if (typeof db === "undefined" || typeof currentUserProfile === "undefined" || !currentUserProfile) return;
+    if (p17ListenerUid === currentUserProfile.uid) return;
+    p17ListenerUid = currentUserProfile.uid;
+
+    db.ref("system/safetyLeaderboardBanner").on("value", function (s) {
+      p17BannerObj = s.val() || null;
+      p17InjectContainers();
+      p17RenderLeaderboardBanner();
+    }, function () {});
+  }
+
+  function p17Boot() {
+    p17RenameSafetyHeader();
+    p17InjectContainers();
+    p17EnsureListener();
+    p17RenderLeaderboardBanner();
+  }
+
+  setInterval(p17Boot, 1000);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", p17Boot);
+  } else {
+    p17Boot();
+  }
+})();
 </script>
 </body>
 </html>
