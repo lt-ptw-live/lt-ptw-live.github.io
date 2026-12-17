@@ -7947,8 +7947,8 @@ function renderPowerBiAnalytics() {
     p15Boot();
   }
 })();
-  // =========================================================================
-// PART 16: DIVISION MIS FILTERS FIX (ALL 12 MONTHS + LIVE TODAY + STATS)
+// =========================================================================
+// PART 16 (COMPLETE): MIS ALL 12 MONTHS + LIVE DATE + 100% TARGET + DAY/MONTH TREND
 // =========================================================================
 (function () {
   if (window.__p16MisFixLoaded) return;
@@ -7958,6 +7958,7 @@ function renderPowerBiAnalytics() {
   var p16SelectedDate = "";
   var p16SelectedSubdiv = "ALL";
   var p16SelectedSection = "ALL";
+  var p16TrendMode = "MONTH"; // "MONTH" or "DAY"
   var p16LiveTodayMode = true;
   var p16UserTouched = false;
   var p16InitialDateApplied = false;
@@ -7966,7 +7967,6 @@ function renderPowerBiAnalytics() {
     return n < 10 ? "0" + n : String(n);
   }
 
-  // Always uses local device date (IST) — avoids UTC midnight shift bug
   function p16TodayIso() {
     var d = new Date();
     return d.getFullYear() + "-" + p16Pad2(d.getMonth() + 1) + "-" + p16Pad2(d.getDate());
@@ -7980,11 +7980,37 @@ function renderPowerBiAnalytics() {
     return d.getFullYear() + "-" + p16Pad2(d.getMonth() + 1) + "-" + p16Pad2(d.getDate());
   }
 
+  function p16LastDayOfMonth(ym) {
+    var parts = String(ym || "").split("-");
+    if (parts.length !== 2) return p16TodayIso();
+    var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10);
+    var dt = new Date(y, m, 0);
+    return dt.getFullYear() + "-" + p16Pad2(dt.getMonth() + 1) + "-" + p16Pad2(dt.getDate());
+  }
+
+  function p16LastNDays(anchorIso, count) {
+    var parts = String(anchorIso || p16TodayIso()).split("-");
+    var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10) - 1, d = parseInt(parts[2], 10);
+    var arr = [];
+    for (var i = count - 1; i >= 0; i--) {
+      var dt = new Date(y, m, d - i);
+      arr.push(dt.getFullYear() + "-" + p16Pad2(dt.getMonth() + 1) + "-" + p16Pad2(dt.getDate()));
+    }
+    return arr;
+  }
+
   function p16FormatIsoDisplay(iso) {
     var parts = String(iso || "").split("-");
     var months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
     if (parts.length !== 3) return iso;
     return parts[2] + " " + (months[parseInt(parts[1], 10) - 1] || parts[1]) + " " + parts[0];
+  }
+
+  function p16DayShort(iso) {
+    var parts = String(iso || "").split("-");
+    var months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    if (parts.length !== 3) return iso;
+    return parts[2] + " " + (months[parseInt(parts[1], 10) - 1] || parts[1]);
   }
 
   function p16DateKey(ts) {
@@ -8077,12 +8103,9 @@ function renderPowerBiAnalytics() {
     return cnt ? (sumMs / cnt / 3600000) : 0;
   }
 
-  // Build ALL 12 months of current year + any years present in PTW history
   function p16BuildAllMonthKeys(allPtws) {
     var yearSet = {};
-    var curYear = new Date().getFullYear();
-    yearSet[curYear] = true;
-
+    yearSet[new Date().getFullYear()] = true;
     (allPtws || []).forEach(function (p) {
       var k = p16MonthKey(p.issuedAt || p.createdAt);
       if (k !== "UNKNOWN") {
@@ -8090,7 +8113,6 @@ function renderPowerBiAnalytics() {
         if (!isNaN(yr)) yearSet[yr] = true;
       }
     });
-
     var keys = [];
     Object.keys(yearSet).map(Number).sort(function (a, b) { return b - a; }).forEach(function (yr) {
       for (var m = 12; m >= 1; m--) {
@@ -8100,7 +8122,23 @@ function renderPowerBiAnalytics() {
     return keys;
   }
 
-  // Locate filter elements dynamically inside #tpcodlMisBoard
+  function p16FindTrendCard(board) {
+    var chartBox = document.getElementById("pbiMonthlyChartBox");
+    var node = chartBox ? chartBox.parentNode : null;
+    while (node && node !== board && node !== document.body) {
+      var btns = node.querySelectorAll("button");
+      var hasM = false, hasD = false;
+      for (var i = 0; i < btns.length; i++) {
+        var t = (btns[i].textContent || "").trim();
+        if (/^month$/i.test(t)) hasM = true;
+        if (/^day$/i.test(t)) hasD = true;
+      }
+      if (hasM && hasD) return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
   function p16GetControls() {
     var board = document.getElementById("tpcodlMisBoard");
     if (!board) return null;
@@ -8126,6 +8164,24 @@ function renderPowerBiAnalytics() {
       if (!resetBtn && /^reset$/i.test(txt)) resetBtn = btns[j];
     }
 
+    var trendCard = p16FindTrendCard(board);
+    var monthTabBtn = null, dayTabBtn = null, trendTitleEl = null;
+    if (trendCard) {
+      var tBtns = trendCard.querySelectorAll("button");
+      for (var t = 0; t < tBtns.length; t++) {
+        var lb = (tBtns[t].textContent || "").trim();
+        if (!monthTabBtn && /^month$/i.test(lb)) monthTabBtn = tBtns[t];
+        if (!dayTabBtn && /^day$/i.test(lb)) dayTabBtn = tBtns[t];
+      }
+      var heads = trendCard.querySelectorAll("h1, h2, h3, h4, span, div");
+      for (var h = 0; h < heads.length; h++) {
+        if (heads[h].children.length === 0 && /PTW\s+Trend/i.test(heads[h].textContent || "")) {
+          trendTitleEl = heads[h];
+          break;
+        }
+      }
+    }
+
     return {
       board: board,
       mSel: mSel,
@@ -8133,11 +8189,13 @@ function renderPowerBiAnalytics() {
       secSel: secSel,
       dateInp: dateInp,
       todayBtn: todayBtn,
-      resetBtn: resetBtn
+      resetBtn: resetBtn,
+      monthTabBtn: monthTabBtn,
+      dayTabBtn: dayTabBtn,
+      trendTitleEl: trendTitleEl
     };
   }
 
-  // Strip old conflicting listeners once and attach clean unified handlers
   function p16ReplaceClean(el) {
     if (!el || el.getAttribute("data-p16-bound") === "1") return el;
     var clone = el.cloneNode(true);
@@ -8152,10 +8210,11 @@ function renderPowerBiAnalytics() {
     var c = p16GetControls();
     if (!c) return null;
 
-    // 1. Month Dropdown -> clears single-day Date so full month statistics display cleanly
+    // 1. Month Dropdown
     if (c.mSel && c.mSel.getAttribute("data-p16-bound") !== "1") {
       c.mSel = p16ReplaceClean(c.mSel);
       c.mSel.addEventListener("change", function () {
+        if (c.mSel.value === "__DAILY__") return;
         p16UserTouched = true;
         p16SelectedMonth = c.mSel.value || "ALL";
         p16SelectedDate = "";
@@ -8166,7 +8225,7 @@ function renderPowerBiAnalytics() {
       });
     }
 
-    // 2. Date Picker -> filters exact day & syncs live mode if equal to today
+    // 2. Date Picker
     if (c.dateInp && c.dateInp.getAttribute("data-p16-bound") !== "1") {
       c.dateInp = p16ReplaceClean(c.dateInp);
       c.dateInp.addEventListener("change", function () {
@@ -8175,14 +8234,12 @@ function renderPowerBiAnalytics() {
         p16SelectedDate = v;
         var today = p16TodayIso();
         p16LiveTodayMode = (v !== "" && v === today);
-        if (v) {
-          p16SelectedMonth = v.slice(0, 7);
-        }
+        if (v) p16SelectedMonth = v.slice(0, 7);
         window.renderPowerBiAnalytics();
       });
     }
 
-    // 3. Today Button -> jumps straight to Today's live date
+    // 3. Today Button
     if (c.todayBtn && c.todayBtn.getAttribute("data-p16-bound") !== "1") {
       c.todayBtn = p16ReplaceClean(c.todayBtn);
       c.todayBtn.addEventListener("click", function () {
@@ -8197,7 +8254,7 @@ function renderPowerBiAnalytics() {
       });
     }
 
-    // 4. Subdivision Filter -> cascades to Section Filter
+    // 4. Subdivision Filter
     if (c.sdSel && c.sdSel.getAttribute("data-p16-bound") !== "1") {
       c.sdSel = p16ReplaceClean(c.sdSel);
       c.sdSel.addEventListener("change", function () {
@@ -8216,7 +8273,7 @@ function renderPowerBiAnalytics() {
       });
     }
 
-    // 6. Reset Button -> resets to All Months / All Subdivisions / All Sections
+    // 6. Reset Button
     if (c.resetBtn && c.resetBtn.getAttribute("data-p16-bound") !== "1") {
       c.resetBtn = p16ReplaceClean(c.resetBtn);
       c.resetBtn.addEventListener("click", function () {
@@ -8224,7 +8281,24 @@ function renderPowerBiAnalytics() {
       });
     }
 
-    // Auto-activate Today's live date on initial load so user doesn't have to press Today
+    // 7. PTW Trend [Month] & [Day] Toggle Buttons
+    if (c.monthTabBtn && c.monthTabBtn.getAttribute("data-p16-bound") !== "1") {
+      c.monthTabBtn = p16ReplaceClean(c.monthTabBtn);
+      c.monthTabBtn.addEventListener("click", function () {
+        p16TrendMode = "MONTH";
+        window.renderPowerBiAnalytics();
+      });
+    }
+
+    if (c.dayTabBtn && c.dayTabBtn.getAttribute("data-p16-bound") !== "1") {
+      c.dayTabBtn = p16ReplaceClean(c.dayTabBtn);
+      c.dayTabBtn.addEventListener("click", function () {
+        p16TrendMode = "DAY";
+        window.renderPowerBiAnalytics();
+      });
+    }
+
+    // Auto-activate Today's live date on first load
     if (!p16InitialDateApplied && c.dateInp && !p16UserTouched) {
       p16InitialDateApplied = true;
       var today = p16TodayIso();
@@ -8259,7 +8333,7 @@ function renderPowerBiAnalytics() {
     var c = p16BindControls();
     if (!c) return;
 
-    // Keep Today's date live if midnight rolled over while in Live Today mode
+    // Auto-rollover date if midnight passes while Live Today is ON
     if (p16LiveTodayMode) {
       var liveToday = p16TodayIso();
       if (p16SelectedDate !== liveToday) {
@@ -8271,7 +8345,6 @@ function renderPowerBiAnalytics() {
       }
     }
 
-    // Style Today button to clearly show when Live Today mode is ON
     if (c.todayBtn) {
       if (p16LiveTodayMode) {
         c.todayBtn.innerHTML = '<i class="fa-solid fa-calendar-day mr-1"></i>Today (Live)';
@@ -8286,7 +8359,7 @@ function renderPowerBiAnalytics() {
     var subCanon = p16CanonicalMap(typeof subdivisionsMap !== "undefined" ? subdivisionsMap : {});
     var secCanon = p16CanonicalMap(typeof sectionsMap !== "undefined" ? sectionsMap : {});
 
-    // 1. Populate ALL 12 Months (+ any other years with data)
+    // 1. Populate ALL 12 Months (+ __DAILY__ label when a date is active so clicking current month ALWAYS works)
     var monthKeys = p16BuildAllMonthKeys(all);
     var monthCountMap = {};
     all.forEach(function (p) {
@@ -8295,14 +8368,21 @@ function renderPowerBiAnalytics() {
     });
 
     if (c.mSel) {
+      var dailyOpt = p16SelectedDate
+        ? '<option value="__DAILY__" hidden>Date: ' + p16Esc(p16FormatIsoDisplay(p16SelectedDate)) + "</option>"
+        : "";
       c.mSel.innerHTML =
+        dailyOpt +
         '<option value="ALL">All Months</option>' +
         monthKeys.map(function (k) {
           var cnt = monthCountMap[k] || 0;
           var label = p16MonthFull(k) + (cnt > 0 ? " (" + cnt + ")" : "");
           return '<option value="' + k + '">' + p16Esc(label) + "</option>";
         }).join("");
-      if (p16SelectedMonth === "ALL" || monthKeys.indexOf(p16SelectedMonth) !== -1) {
+
+      if (p16SelectedDate) {
+        c.mSel.value = "__DAILY__";
+      } else if (p16SelectedMonth === "ALL" || monthKeys.indexOf(p16SelectedMonth) !== -1) {
         c.mSel.value = p16SelectedMonth;
       } else {
         p16SelectedMonth = "ALL";
@@ -8317,7 +8397,6 @@ function renderPowerBiAnalytics() {
       var sn = p16CleanName(p.subdivision, subCanon);
       if (sn !== "Unassigned") sdSet[sn] = 1;
     });
-
     if (c.sdSel) {
       c.sdSel.innerHTML =
         '<option value="ALL">All Subdivisions</option>' +
@@ -8332,7 +8411,7 @@ function renderPowerBiAnalytics() {
       }
     }
 
-    // 3. Populate Sections (filtered by Subdivision when one is selected)
+    // 3. Populate Sections (cascaded by Subdivision)
     var secSet = {};
     Object.values(typeof sectionsMap !== "undefined" ? (sectionsMap || {}) : {}).forEach(function (sc) {
       if (!sc || !sc.name) return;
@@ -8347,7 +8426,6 @@ function renderPowerBiAnalytics() {
         if (psc !== "Unassigned") secSet[psc] = 1;
       }
     });
-
     if (c.secSel) {
       c.secSel.innerHTML =
         '<option value="ALL">All Sections</option>' +
@@ -8362,7 +8440,7 @@ function renderPowerBiAnalytics() {
       }
     }
 
-    // 4. Filter PTWs cleanly (Subdivision + Section -> then Date OR Month)
+    // 4. Filter PTWs
     var byOrg = all.filter(function (p) {
       var okSub = p16SelectedSubdiv === "ALL" || p16CleanName(p.subdivision, subCanon).toUpperCase() === p16SelectedSubdiv.toUpperCase();
       var okSec = p16SelectedSection === "ALL" || p16CleanName(p.section, secCanon).toUpperCase() === p16SelectedSection.toUpperCase();
@@ -8370,16 +8448,11 @@ function renderPowerBiAnalytics() {
     });
 
     var flt = byOrg.filter(function (p) {
-      if (p16SelectedDate) {
-        return p16DateKey(p.issuedAt || p.createdAt) === p16SelectedDate;
-      }
-      if (p16SelectedMonth !== "ALL") {
-        return p16MonthKey(p.issuedAt || p.createdAt) === p16SelectedMonth;
-      }
+      if (p16SelectedDate) return p16DateKey(p.issuedAt || p.createdAt) === p16SelectedDate;
+      if (p16SelectedMonth !== "ALL") return p16MonthKey(p.issuedAt || p.createdAt) === p16SelectedMonth;
       return true;
     });
 
-    // Update Banner Label clearly
     var bannerText = p16SelectedDate
       ? (p16LiveTodayMode ? "Live Date : " + p16FormatIsoDisplay(p16SelectedDate) + " (Today)" : "For Date : " + p16FormatIsoDisplay(p16SelectedDate))
       : ("For the Month : " + (p16SelectedMonth === "ALL" ? "All Months" : p16MonthFull(p16SelectedMonth)));
@@ -8388,7 +8461,7 @@ function renderPowerBiAnalytics() {
     var lblEl = document.getElementById("pbiReportMonthLabel");
     if (lblEl) lblEl.textContent = "(" + bannerText + ")";
 
-    // 5. Calculate KPIs & Section Stats
+    // 5. KPIs & Section Stats
     var issued = flt.length, closed = 0, pending = 0;
     var secStats = {};
     flt.forEach(function (p) {
@@ -8404,7 +8477,6 @@ function renderPowerBiAnalytics() {
     var closurePct = issued ? (closed / issued) * 100 : 0;
     var avgHrs = p16CalcAvgHrs(flt);
 
-    // Previous Period Comparison (Yesterday for Date mode, Previous Month for Month mode)
     var prevLabel = "", prevList = [];
     if (p16SelectedDate) {
       var prevIso = p16PrevDateIso(p16SelectedDate);
@@ -8427,7 +8499,8 @@ function renderPowerBiAnalytics() {
     function fmtPctDelta(cur, prv) {
       if (!prevLabel || !prv) return "";
       var diff = Math.round(((cur - prv) / prv) * 100);
-      return (diff >= 0 ? "▲ +" : "▼ ") + diff + "%";
+      if (diff === 0) return "";
+      return (diff > 0 ? "▲ +" : "▼ ") + diff + "%";
     }
 
     document.getElementById("pbiIssuedCount").textContent = issued.toLocaleString("en-IN");
@@ -8438,34 +8511,45 @@ function renderPowerBiAnalytics() {
     document.getElementById("pbiClosedDelta").textContent = fmtPctDelta(closed, prevClosed);
     document.getElementById("pbiClosedPrev").textContent = prevLabel ? ("(vs. " + prevClosed + " on " + prevLabel + ")") : "Closed + Recovered";
 
+    // CLOSURE PERCENTAGE — TARGET = 100%
     var pctLabel = issued ? (closurePct % 1 === 0 ? closurePct.toFixed(0) : closurePct.toFixed(1)) + "%" : "0%";
     document.getElementById("pbiClosurePctText").textContent = pctLabel;
     var ring = document.getElementById("pbiRingArc");
     if (ring) {
       var circ = 201.06;
       ring.setAttribute("stroke-dashoffset", (circ * (1 - Math.min(100, closurePct) / 100)).toFixed(2));
-      ring.setAttribute("stroke", closurePct >= 95 ? "#16a34a" : (closurePct >= 80 ? "#d97706" : "#dc2626"));
+      if (issued === 0) {
+        ring.setAttribute("stroke", "#cbd5e1");
+      } else {
+        ring.setAttribute("stroke", closurePct >= 100 ? "#16a34a" : (closurePct >= 80 ? "#d97706" : "#dc2626"));
+      }
     }
     var tb = document.getElementById("pbiTargetBadge");
     if (tb) {
-      tb.className = "mt-1 text-[10px] font-extrabold " + (closurePct >= 95 ? "text-emerald-700" : "text-amber-700");
-      tb.innerHTML = closurePct >= 95
-        ? 'Target &ge; 95% <i class="fa-solid fa-circle-check"></i>'
-        : 'Target &ge; 95% <i class="fa-solid fa-circle-exclamation"></i>';
+      if (issued === 0) {
+        tb.className = "mt-1 text-[10px] font-extrabold text-slate-500";
+        tb.innerHTML = 'Target = 100% <i class="fa-regular fa-clock"></i>';
+      } else if (closurePct >= 100) {
+        tb.className = "mt-1 text-[10px] font-extrabold text-emerald-700";
+        tb.innerHTML = 'Target = 100% <i class="fa-solid fa-circle-check"></i>';
+      } else {
+        tb.className = "mt-1 text-[10px] font-extrabold text-red-600";
+        tb.innerHTML = 'Target = 100% <i class="fa-solid fa-circle-exclamation"></i>';
+      }
     }
 
     document.getElementById("pbiAvgTime").textContent = avgHrs.toFixed(1) + " Hrs";
-    var timeDiff = (prevLabel && prevAvg > 0 && issued > 0) ? (avgHrs - prevAvg) : null;
+    var timeDiff = (prevLabel && prevAvg >= 0.05 && issued > 0) ? (avgHrs - prevAvg) : null;
     var tdEl = document.getElementById("pbiAvgTimeDelta");
     if (tdEl) {
-      if (timeDiff !== null) {
-        tdEl.textContent = (timeDiff <= 0 ? "▼ " : "▲ +") + timeDiff.toFixed(1) + " Hrs";
-        tdEl.className = "text-[10px] font-extrabold " + (timeDiff <= 0 ? "text-emerald-600" : "text-red-600");
+      if (timeDiff !== null && Math.abs(timeDiff) >= 0.05) {
+        tdEl.textContent = (timeDiff < 0 ? "▼ " : "▲ +") + timeDiff.toFixed(1) + " Hrs";
+        tdEl.className = "text-[10px] font-extrabold " + (timeDiff < 0 ? "text-emerald-600" : "text-red-600");
       } else {
         tdEl.textContent = "";
       }
     }
-    document.getElementById("pbiAvgTimePrev").textContent = (prevLabel && prevAvg > 0)
+    document.getElementById("pbiAvgTimePrev").textContent = (prevLabel && prevAvg >= 0.05)
       ? ("(vs. " + prevAvg.toFixed(1) + " Hrs on " + prevLabel + ")")
       : "Issue to Close avg";
 
@@ -8473,9 +8557,9 @@ function renderPowerBiAnalytics() {
     var pDiff = prevLabel ? (pending - prevPending) : null;
     var pdEl = document.getElementById("pbiPendingDelta");
     if (pdEl) {
-      if (pDiff !== null && prevIssued > 0) {
-        pdEl.textContent = (pDiff <= 0 ? "▼ " : "▲ +") + pDiff;
-        pdEl.className = "text-[11px] font-extrabold " + (pDiff <= 0 ? "text-emerald-600" : "text-red-600");
+      if (pDiff !== null && pDiff !== 0 && prevIssued > 0) {
+        pdEl.textContent = (pDiff < 0 ? "▼ " : "▲ +") + pDiff;
+        pdEl.className = "text-[11px] font-extrabold " + (pDiff < 0 ? "text-emerald-600" : "text-red-600");
       } else {
         pdEl.textContent = "";
       }
@@ -8485,41 +8569,99 @@ function renderPowerBiAnalytics() {
       : (p16SelectedMonth !== "ALL" ? p16MonthFull(p16SelectedMonth) : p16FormatIsoDisplay(p16TodayIso()));
     document.getElementById("pbiPendingAsOn").textContent = "(as on " + asOnStr + ")";
 
-    // 6. Panel 1: 6-Month Comparison Chart (always shows 6 calendar months)
-    var mAgg = {};
-    byOrg.forEach(function (p) {
-      var k = p16MonthKey(p.issuedAt || p.createdAt);
-      if (k === "UNKNOWN") return;
-      if (!mAgg[k]) mAgg[k] = { issued: 0, closed: 0 };
-      mAgg[k].issued++;
-      var st = String(p.status || "").toUpperCase();
-      if (st === "CLOSED" || st === "RECOVERED") mAgg[k].closed++;
-    });
+    // 6. PTW TREND CHART — BOTH [MONTH] AND [DAY] MODES WORKING
+    if (c.monthTabBtn && c.dayTabBtn) {
+      var activeCls = "px-3 py-1 rounded-full bg-white text-blue-950 font-extrabold text-xs shadow-sm transition";
+      var idleCls = "px-3 py-1 rounded-full bg-transparent text-white/90 hover:text-white font-bold text-xs transition";
+      c.monthTabBtn.className = p16TrendMode === "MONTH" ? activeCls : idleCls;
+      c.dayTabBtn.className = p16TrendMode === "DAY" ? activeCls : idleCls;
+    }
+    if (c.trendTitleEl) {
+      c.trendTitleEl.textContent = p16TrendMode === "DAY"
+        ? "PTW Trend – Daily Comparison (Last 7 Days)"
+        : "PTW Trend – Monthly Comparison";
+    }
 
-    var chartKeys = p16LastNMonthKeys(p16SelectedDate ? p16SelectedDate.slice(0, 7) : p16SelectedMonth, 6);
-    var maxVal = Math.max.apply(null, chartKeys.map(function (k) { return mAgg[k] ? mAgg[k].issued : 0; }).concat([1]));
+    var chartEl = document.getElementById("pbiMonthlyChartBox");
+    if (chartEl) {
+      if (p16TrendMode === "DAY") {
+        var dAgg = {};
+        byOrg.forEach(function (p) {
+          var dk = p16DateKey(p.issuedAt || p.createdAt);
+          if (dk === "UNKNOWN") return;
+          if (!dAgg[dk]) dAgg[dk] = { issued: 0, closed: 0 };
+          dAgg[dk].issued++;
+          var st = String(p.status || "").toUpperCase();
+          if (st === "CLOSED" || st === "RECOVERED") dAgg[dk].closed++;
+        });
 
-    document.getElementById("pbiMonthlyChartBox").innerHTML = chartKeys.map(function (k) {
-      var row = mAgg[k] || { issued: 0, closed: 0 };
-      var hi = row.issued ? Math.max(10, Math.round((row.issued / maxVal) * 100)) : 2;
-      var hc = row.closed ? Math.max(10, Math.round((row.closed / maxVal) * 100)) : 2;
-      var isActiveBar = (!p16SelectedDate && p16SelectedMonth === k) || (p16SelectedDate && p16SelectedDate.slice(0, 7) === k);
-      return (
-        '<div class="flex-1 flex flex-col items-center justify-end h-full ' + (isActiveBar ? 'bg-blue-100/70 rounded-t-lg px-0.5' : '') + '">' +
-          '<div class="flex items-end justify-center gap-1 w-full h-32">' +
-            '<div class="flex flex-col items-center justify-end h-full w-5 sm:w-7">' +
-              '<span class="text-[9px] font-extrabold text-slate-800 mb-0.5">' + row.issued + '</span>' +
-              '<div class="w-full rounded-t-md ' + (row.issued ? 'bg-[#1d84e8]' : 'bg-slate-200') + '" style="height:' + hi + '%"></div>' +
-            '</div>' +
-            '<div class="flex flex-col items-center justify-end h-full w-5 sm:w-7">' +
-              '<span class="text-[9px] font-extrabold text-slate-800 mb-0.5">' + row.closed + '</span>' +
-              '<div class="w-full rounded-t-md ' + (row.closed ? 'bg-[#22b14c]' : 'bg-slate-200') + '" style="height:' + hc + '%"></div>' +
-            '</div>' +
-          '</div>' +
-          '<span class="text-[9px] sm:text-[10px] font-extrabold ' + (isActiveBar ? 'text-blue-900 underline' : 'text-slate-700') + ' mt-1.5">' + p16Esc(p16MonthShort(k)) + '</span>' +
-        '</div>'
-      );
-    }).join("");
+        var anchorDay = p16SelectedDate
+          ? p16SelectedDate
+          : ((p16SelectedMonth !== "ALL" && p16SelectedMonth !== p16TodayIso().slice(0, 7))
+              ? p16LastDayOfMonth(p16SelectedMonth)
+              : p16TodayIso());
+
+        var dayKeys = p16LastNDays(anchorDay, 7);
+        var maxDayVal = Math.max.apply(null, dayKeys.map(function (k) { return dAgg[k] ? dAgg[k].issued : 0; }).concat([1]));
+
+        chartEl.innerHTML = dayKeys.map(function (dk) {
+          var row = dAgg[dk] || { issued: 0, closed: 0 };
+          var hi = row.issued ? Math.max(10, Math.round((row.issued / maxDayVal) * 100)) : 2;
+          var hc = row.closed ? Math.max(10, Math.round((row.closed / maxDayVal) * 100)) : 2;
+          var isAct = (p16SelectedDate === dk) || (!p16SelectedDate && dk === p16TodayIso());
+          return (
+            '<div class="flex-1 flex flex-col items-center justify-end h-full ' + (isAct ? 'bg-blue-100/70 rounded-t-lg px-0.5' : '') + '">' +
+              '<div class="flex items-end justify-center gap-1 w-full h-32">' +
+                '<div class="flex flex-col items-center justify-end h-full w-4 sm:w-6">' +
+                  '<span class="text-[9px] font-extrabold text-slate-800 mb-0.5">' + row.issued + '</span>' +
+                  '<div class="w-full rounded-t-md ' + (row.issued ? 'bg-[#1d84e8]' : 'bg-slate-200') + '" style="height:' + hi + '%"></div>' +
+                '</div>' +
+                '<div class="flex flex-col items-center justify-end h-full w-4 sm:w-6">' +
+                  '<span class="text-[9px] font-extrabold text-slate-800 mb-0.5">' + row.closed + '</span>' +
+                  '<div class="w-full rounded-t-md ' + (row.closed ? 'bg-[#22b14c]' : 'bg-slate-200') + '" style="height:' + hc + '%"></div>' +
+                '</div>' +
+              '</div>' +
+              '<span class="text-[9px] sm:text-[10px] font-extrabold ' + (isAct ? 'text-blue-900 underline' : 'text-slate-700') + ' mt-1.5">' + p16Esc(p16DayShort(dk)) + '</span>' +
+            '</div>'
+          );
+        }).join("");
+      } else {
+        var mAgg = {};
+        byOrg.forEach(function (p) {
+          var k = p16MonthKey(p.issuedAt || p.createdAt);
+          if (k === "UNKNOWN") return;
+          if (!mAgg[k]) mAgg[k] = { issued: 0, closed: 0 };
+          mAgg[k].issued++;
+          var st = String(p.status || "").toUpperCase();
+          if (st === "CLOSED" || st === "RECOVERED") mAgg[k].closed++;
+        });
+
+        var chartKeys = p16LastNMonthKeys(p16SelectedDate ? p16SelectedDate.slice(0, 7) : p16SelectedMonth, 6);
+        var maxVal = Math.max.apply(null, chartKeys.map(function (k) { return mAgg[k] ? mAgg[k].issued : 0; }).concat([1]));
+
+        chartEl.innerHTML = chartKeys.map(function (k) {
+          var row = mAgg[k] || { issued: 0, closed: 0 };
+          var hi = row.issued ? Math.max(10, Math.round((row.issued / maxVal) * 100)) : 2;
+          var hc = row.closed ? Math.max(10, Math.round((row.closed / maxVal) * 100)) : 2;
+          var isAct = (!p16SelectedDate && p16SelectedMonth === k) || (p16SelectedDate && p16SelectedDate.slice(0, 7) === k);
+          return (
+            '<div class="flex-1 flex flex-col items-center justify-end h-full ' + (isAct ? 'bg-blue-100/70 rounded-t-lg px-0.5' : '') + '">' +
+              '<div class="flex items-end justify-center gap-1 w-full h-32">' +
+                '<div class="flex flex-col items-center justify-end h-full w-5 sm:w-7">' +
+                  '<span class="text-[9px] font-extrabold text-slate-800 mb-0.5">' + row.issued + '</span>' +
+                  '<div class="w-full rounded-t-md ' + (row.issued ? 'bg-[#1d84e8]' : 'bg-slate-200') + '" style="height:' + hi + '%"></div>' +
+                '</div>' +
+                '<div class="flex flex-col items-center justify-end h-full w-5 sm:w-7">' +
+                  '<span class="text-[9px] font-extrabold text-slate-800 mb-0.5">' + row.closed + '</span>' +
+                  '<div class="w-full rounded-t-md ' + (row.closed ? 'bg-[#22b14c]' : 'bg-slate-200') + '" style="height:' + hc + '%"></div>' +
+                '</div>' +
+              '</div>' +
+              '<span class="text-[9px] sm:text-[10px] font-extrabold ' + (isAct ? 'text-blue-900 underline' : 'text-slate-700') + ' mt-1.5">' + p16Esc(p16MonthShort(k)) + '</span>' +
+            '</div>'
+          );
+        }).join("");
+      }
+    }
 
     // 7. Section Summary, Donut, Details & Pending Panels
     var secArr = Object.values(secStats).sort(function (a, b) {
@@ -8538,7 +8680,7 @@ function renderPowerBiAnalytics() {
       ? summaryRows.map(function (r) {
           var pct = r.issued ? (r.closed / r.issued) * 100 : 0;
           var pctStr = pct % 1 === 0 ? pct.toFixed(0) + "%" : pct.toFixed(1) + "%";
-          return '<tr class="hover:bg-blue-50/60"><td class="px-3 py-1.5 font-bold text-slate-800">' + p16Esc(r.name) + '</td><td class="px-2 py-1.5 text-center">' + r.issued + '</td><td class="px-2 py-1.5 text-center">' + r.closed + '</td><td class="px-2 py-1.5 text-center font-extrabold text-emerald-700">' + pctStr + '</td></tr>';
+          return '<tr class="hover:bg-blue-50/60"><td class="px-3 py-1.5 font-bold text-slate-800">' + p16Esc(r.name) + '</td><td class="px-2 py-1.5 text-center">' + r.issued + '</td><td class="px-2 py-1.5 text-center">' + r.closed + '</td><td class="px-2 py-1.5 text-center font-extrabold ' + (pct >= 100 ? 'text-emerald-700' : 'text-red-600') + '">' + pctStr + '</td></tr>';
         }).join("")
       : '<tr><td colspan="4" class="text-center py-6 text-slate-400">No PTW data for selected date / month.</td></tr>';
 
@@ -8569,7 +8711,7 @@ function renderPowerBiAnalytics() {
       ? secArr.map(function (r) {
           var pct = r.issued ? (r.closed / r.issued) * 100 : 0;
           var pctStr = pct % 1 === 0 ? pct.toFixed(0) + "%" : pct.toFixed(1) + "%";
-          return '<tr class="hover:bg-blue-50/60"><td class="px-2.5 py-1.5 font-bold text-slate-800">' + p16Esc(r.name) + '</td><td class="px-1.5 py-1.5 text-center">' + r.issued + '</td><td class="px-1.5 py-1.5 text-center">' + r.closed + '</td><td class="px-1.5 py-1.5 text-center font-bold ' + (r.pending > 0 ? 'text-red-600' : 'text-slate-500') + '">' + p16Pad2(r.pending) + '</td><td class="px-2 py-1.5 text-center font-extrabold ' + (pct >= 95 ? 'text-emerald-700' : 'text-amber-700') + '">' + pctStr + '</td></tr>';
+          return '<tr class="hover:bg-blue-50/60"><td class="px-2.5 py-1.5 font-bold text-slate-800">' + p16Esc(r.name) + '</td><td class="px-1.5 py-1.5 text-center">' + r.issued + '</td><td class="px-1.5 py-1.5 text-center">' + r.closed + '</td><td class="px-1.5 py-1.5 text-center font-bold ' + (r.pending > 0 ? 'text-red-600' : 'text-slate-500') + '">' + p16Pad2(r.pending) + '</td><td class="px-2 py-1.5 text-center font-extrabold ' + (pct >= 100 ? 'text-emerald-700' : 'text-red-600') + '">' + pctStr + '</td></tr>';
         }).join("")
       : '<tr><td colspan="5" class="text-center py-6 text-slate-400">No PTW records for selected filter.</td></tr>';
 
@@ -8592,14 +8734,14 @@ function renderPowerBiAnalytics() {
     if (insightsEl) {
       var list = issued > 0
         ? [
-            'Overall PTW Closure is <span class="text-emerald-800">' + pctLabel + '</span> (' + closed + ' of ' + issued + ' PTWs closed).',
+            'Overall PTW Closure is <span class="' + (closurePct >= 100 ? 'text-emerald-800' : 'text-red-700') + '">' + pctLabel + '</span> (' + closed + ' of ' + issued + ' PTWs closed — Target 100%).',
             topSec ? ('Highest activity in <span class="text-blue-900">' + p16Esc(topSec.name) + '</span> (' + topSec.issued + ' PTWs — ' + topSecShare + '% share).') : 'No section activity recorded.',
-            pending > 0 ? ('<span class="text-red-700">' + pending + ' Active Shutdown(s)</span> pending closure — ensure line clear verification.') : 'Zero active shutdowns pending — all lines clear.',
+            pending > 0 ? ('<span class="text-red-700">' + pending + ' Active Shutdown(s)</span> pending closure — ensure line clear verification.') : 'Zero active shutdowns pending — 100% lines clear.',
             'Average Issue-to-Close turnaround: <span class="text-blue-900">' + avgHrs.toFixed(1) + ' Hrs</span>.'
           ]
         : [
             'No PTWs issued for <b>' + p16Esc(asOnStr) + '</b>.',
-            'Switch to <b>All Months</b> or another month from the dropdown to inspect historical performance.',
+            'Switch to <b>All Months</b> or any month from the dropdown to inspect monthly performance.',
             'Click <b>Today (Live)</b> anytime to return to live daily monitoring.'
           ];
       insightsEl.innerHTML = list.map(function (t) {
@@ -8608,7 +8750,6 @@ function renderPowerBiAnalytics() {
     }
   };
 
-  // Boot & keep Live Date auto-updating even across midnight
   function p16Boot() {
     var c = p16BindControls();
     if (c && !window.__p16FirstRenderDone) {
