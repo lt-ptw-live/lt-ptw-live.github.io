@@ -7169,15 +7169,24 @@ function renderPowerBiAnalytics() {
   }
 })();
   // =========================================================================
-// PART 15: PSS + NAME + MOBILE DIRECTORY INSIDE INPUT MODE & DROPDOWN SYNC
+// PART 15 (SEPARATE): PTW RECEIVER LIST (ISSUE) + PTW ISSUER LIST (TRANSFER)
 // =========================================================================
 (function () {
-  if (window.__p15Loaded) return;
-  window.__p15Loaded = true;
+  if (window.__p15SeparateLoaded) return;
+  window.__p15SeparateLoaded = true;
 
-  var p15DirectoryMap = {};
+  var p15ReceiversMap = {}; // ONLY for PTW Receiver (PTW Issue)
+  var p15IssuersMap = {};   // ONLY for PTW Issuer / Operator (PTW Transfer)
   var p15OrgRaw = {};
-  var p15DirListenerAttached = false;
+  var p15IssuerDropdownOn = false;
+  var p15ListenersStarted = false;
+  var p15LastPssSig = "";
+
+  try {
+    if (localStorage.getItem("p15_issuer_dropdown_on") === "1") {
+      p15IssuerDropdownOn = true;
+    }
+  } catch (e) {}
 
   function p15Esc(s) {
     return typeof escapeHtml === "function"
@@ -7196,9 +7205,19 @@ function renderPowerBiAnalytics() {
     return String(s || "").trim().toUpperCase().replace(/\s+/g, " ");
   }
 
+  function p15IsAdminUser() {
+    if (typeof isSuperAdmin === "function" && isSuperAdmin()) return true;
+    if (window.isSuperAdmin === true) return true;
+    if (typeof currentUserProfile !== "undefined" && currentUserProfile) {
+      var r = String(currentUserProfile.role || "").toUpperCase();
+      if (r === "SUPER_ADMIN" || r === "SUPERADMIN" || r === "ADMIN" || currentUserProfile.isSuperAdmin) return true;
+    }
+    return false;
+  }
+
   function p15FindApprovedUserByMobile(mobile10) {
     var target = p15NormMobile(mobile10);
-    if (target.length !== 10) return null;
+    if (target.length !== 10 || typeof usersMap === "undefined") return null;
     var list = Object.values(usersMap || {}).filter(function (u) {
       return u && u.approved && !u.migratedTo;
     });
@@ -7208,23 +7227,21 @@ function renderPowerBiAnalytics() {
     return null;
   }
 
-  // Collect all PSS names from organization node, dropdowns, PTWs & directory
   function p15GetAllPssNames() {
     var set = {};
-    function addName(n) {
+    function addClean(n) {
       var clean = String(n || "").trim();
-      if (clean && !/^select\b/i.test(clean)) {
-        set[p15NormKey(clean)] = clean;
-      }
+      if (!clean) return;
+      if (/^--/.test(clean) || /^select\b/i.test(clean) || /^all\b/i.test(clean) || /not assigned/i.test(clean)) return;
+      set[p15NormKey(clean)] = clean;
     }
-
     function walk(obj) {
       if (!obj) return;
-      if (typeof obj === "string") { addName(obj); return; }
+      if (typeof obj === "string") { addClean(obj); return; }
       if (Array.isArray(obj)) { obj.forEach(walk); return; }
       if (typeof obj === "object") {
         if (obj.name || obj.pssName || obj.pss) {
-          addName(obj.name || obj.pssName || obj.pss);
+          addClean(obj.name || obj.pssName || obj.pss);
         } else {
           Object.values(obj).forEach(walk);
         }
@@ -7242,25 +7259,29 @@ function renderPowerBiAnalytics() {
       var el = document.getElementById(id);
       if (el && el.tagName === "SELECT") {
         Array.prototype.forEach.call(el.options, function (opt) {
-          addName(opt.value || opt.textContent);
+          if (opt.value) addClean(opt.value);
         });
       }
     });
 
-    Object.values(p15DirectoryMap || {}).forEach(function (d) { if (d && d.pss) addName(d.pss); });
-    Object.values(ptwsMap || {}).forEach(function (p) { if (p && p.substation) addName(p.substation); });
-    Object.values(usersMap || {}).forEach(function (u) { if (u && u.pss) addName(u.pss); });
+    Object.values(p15ReceiversMap || {}).forEach(function (d) { if (d && d.pss) addClean(d.pss); });
+    Object.values(p15IssuersMap || {}).forEach(function (d) { if (d && d.pss) addClean(d.pss); });
+    if (typeof ptwsMap !== "undefined") {
+      Object.values(ptwsMap || {}).forEach(function (p) { if (p && p.substation) addClean(p.substation); });
+    }
+    if (typeof usersMap !== "undefined") {
+      Object.values(usersMap || {}).forEach(function (u) { if (u && u.pss) addClean(u.pss); });
+    }
 
     return Object.values(set).sort(function (a, b) { return a.localeCompare(b); });
   }
 
-  // Locate "PTW Receiver & Mobile Input Mode" card inside Super Admin
-  function p15FindInputModeCard() {
+  function p15FindReceiverInputModeCard() {
     var secAdmin = document.getElementById("sec_admin");
     if (!secAdmin) return null;
-    var headings = secAdmin.querySelectorAll("h2, h3, h4, div");
-    for (var i = 0; i < headings.length; i++) {
-      var el = headings[i];
+    var nodes = secAdmin.querySelectorAll("h2, h3, h4, div");
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
       if (el.children.length <= 4 && /PTW Receiver\s*&\s*Mobile Input Mode/i.test(el.textContent || "")) {
         var card = el.closest("div.bg-white, div.rounded-xl, div.border");
         if (card && card.parentNode) return card;
@@ -7269,178 +7290,196 @@ function renderPowerBiAnalytics() {
     return null;
   }
 
-  function p15InjectDirectoryUI() {
-    if (document.getElementById("p15DirectoryBox")) return;
-    var targetCard = p15FindInputModeCard();
-    if (!targetCard) return;
+  // ---------- BUILD TWO COMPLETELY SEPARATE ADMIN SECTIONS ----------
+  function p15InjectSeparateSections() {
+    // Hide old Part 14 duplicate top toggle so only the 2 clean cards show
+    var oldTopToggle = document.getElementById("p14AdminTransferModeCard");
+    if (oldTopToggle) oldTopToggle.style.display = "none";
 
-    var box = document.createElement("div");
-    box.id = "p15DirectoryBox";
-    box.className = "mt-3 pt-3 border-t border-slate-200 space-y-3";
-    box.innerHTML =
-      '<div class="flex flex-wrap items-center justify-between gap-2">' +
-        '<div>' +
-          '<h4 class="font-extrabold text-blue-950 text-xs sm:text-sm">📋 Manage PSS-Wise Name &amp; Mobile List (Add / Delete)</h4>' +
-          '<p class="text-[11px] text-slate-500">Pehle yahan saare PSS, Name aur 10-Digit Mobile add kar lein — uske baad upar ke Dropdowns ON karein.</p>' +
+    var receiverCard = p15FindReceiverInputModeCard();
+    if (!receiverCard) return;
+
+    // SECTION A: Inside "PTW Receiver & Mobile Input Mode" -> ONLY PTW Receivers (for PTW ISSUE)
+    if (!document.getElementById("p15ReceiverDirBox")) {
+      var recBox = document.createElement("div");
+      recBox.id = "p15ReceiverDirBox";
+      recBox.className = "mt-3 pt-3 border-t border-slate-200 space-y-3";
+      recBox.innerHTML =
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<div>' +
+            '<h4 class="font-extrabold text-blue-950 text-xs sm:text-sm">👷 Manage PTW Receiver Name &amp; Mobile List (Add / Delete)</h4>' +
+            '<p class="text-[11px] text-slate-500">Sirf <b>PTW Receive</b> karne walon (Lineman / Field Receiver) ka naam yahan add/remove karein. Yeh sirf <b>PTW ISSUE</b> ke dropdown mein dikhega.</p>' +
+          '</div>' +
+          '<span id="p15RecCountBadge" class="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-900 font-extrabold text-[11px]">0 Saved</span>' +
         '</div>' +
-        '<span id="p15DirCountBadge" class="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-900 font-extrabold text-[11px]">0 Saved</span>' +
-      '</div>' +
 
-      '<form onsubmit="p15AddDirectoryEntry(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">' +
-        '<select id="p15AddPssSelect" required class="border rounded-lg px-2.5 py-2 bg-white font-semibold text-xs">' +
-          '<option value="">Select PSS *</option>' +
-        '</select>' +
-        '<input type="text" id="p15AddNameInput" required placeholder="Full Name *" class="border rounded-lg px-2.5 py-2 bg-white text-xs" />' +
-        '<input type="tel" id="p15AddMobileInput" required maxlength="10" oninput="p15CheckAddMobileLive()" placeholder="10-Digit Mobile *" class="border rounded-lg px-2.5 py-2 bg-white font-mono font-bold text-xs" />' +
-        '<button type="submit" id="p15AddSubmitBtn" class="px-3 py-2 bg-blue-900 hover:bg-blue-800 text-white font-extrabold rounded-lg text-xs shadow">➕ Add Entry</button>' +
-      '</form>' +
-      '<div id="p15AddLiveHint" class="hidden text-[11px] font-bold px-2.5 py-1.5 rounded-lg"></div>' +
+        '<form onsubmit="p15AddReceiverEntry(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">' +
+          '<select id="p15RecPssSelect" required class="border rounded-lg px-2.5 py-2 bg-white font-semibold text-xs">' +
+            '<option value="">Select PSS *</option>' +
+          '</select>' +
+          '<input type="text" id="p15RecNameInput" required placeholder="PTW Receiver Name *" class="border rounded-lg px-2.5 py-2 bg-white text-xs" />' +
+          '<input type="tel" id="p15RecMobileInput" required maxlength="10" oninput="this.value=this.value.replace(/\\D/g,\'\').slice(0,10)" placeholder="10-Digit Mobile *" class="border rounded-lg px-2.5 py-2 bg-white font-mono font-bold text-xs" />' +
+          '<button type="submit" class="px-3 py-2 bg-blue-900 hover:bg-blue-800 text-white font-extrabold rounded-lg text-xs shadow">➕ Add Receiver</button>' +
+        '</form>' +
 
-      '<div class="flex flex-wrap items-center justify-between gap-2">' +
-        '<select id="p15FilterPssSelect" onchange="p15RenderDirectoryList()" class="border rounded-lg px-2.5 py-1.5 bg-white font-bold text-xs">' +
-          '<option value="ALL">Filter by PSS: All PSS</option>' +
-        '</select>' +
-        '<input type="text" id="p15SearchDirInput" oninput="p15RenderDirectoryList()" placeholder="Search name, mobile, or PSS..." class="border rounded-lg px-2.5 py-1.5 bg-white text-xs w-full sm:w-60" />' +
-      '</div>' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<select id="p15RecFilterPss" onchange="p15RenderReceiverList()" class="border rounded-lg px-2.5 py-1.5 bg-white font-bold text-xs">' +
+            '<option value="ALL">Filter by PSS: All PSS</option>' +
+          '</select>' +
+          '<input type="text" id="p15RecSearchInput" oninput="p15RenderReceiverList()" placeholder="Search receiver name, mobile, PSS..." class="border rounded-lg px-2.5 py-1.5 bg-white text-xs w-full sm:w-60" />' +
+        '</div>' +
 
-      '<div id="p15DirectoryList" class="divide-y border rounded-xl bg-white max-h-64 overflow-y-auto"></div>';
+        '<div id="p15ReceiverListEl" class="divide-y border rounded-xl bg-white max-h-60 overflow-y-auto"></div>';
 
-    targetCard.appendChild(box);
-    p15RefreshPssSelects();
-    p15RenderDirectoryList();
+      receiverCard.appendChild(recBox);
+    }
+
+    // SECTION B: Separate Card Right Below -> ONLY PTW Issuers / Shift Operators (for PTW TRANSFER)
+    if (!document.getElementById("p15IssuerCard")) {
+      var issCard = document.createElement("div");
+      issCard.id = "p15IssuerCard";
+      issCard.className = "bg-white rounded-2xl shadow-sm border border-indigo-200 p-4 mt-4 space-y-3";
+      issCard.innerHTML =
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<div>' +
+            '<h3 class="font-extrabold text-indigo-950 text-sm sm:text-base">🔄 Manage PSS-Wise PTW Issuer &amp; Shift Transfer List (Manual / Dropdown)</h3>' +
+            '<p class="text-[11px] text-slate-500">Sirf <b>PTW Issue / Shift Transfer</b> karne wale PSS Operators / Members ka naam yahan add/remove karein. Iska dropdown upar wale PTW Receiver se bilkul alag hai.</p>' +
+          '</div>' +
+          '<span id="p15IssCountBadge" class="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 font-extrabold text-[11px]">0 Saved</span>' +
+        '</div>' +
+
+        '<div class="flex flex-wrap items-center justify-between gap-3 bg-indigo-50/70 border border-indigo-200 rounded-xl p-3">' +
+          '<div>' +
+            '<div class="text-xs font-extrabold text-slate-900">PTW Shift Transfer Member Input Mode</div>' +
+            '<div id="p15IssDropdownStatus" class="text-xs font-bold text-amber-700 mt-0.5">Manual Typing (Active)</div>' +
+          '</div>' +
+          '<button type="button" id="p15IssToggleBtn" onclick="p15ToggleIssuerDropdown()" class="px-4 py-2 bg-indigo-900 hover:bg-indigo-800 text-white font-extrabold rounded-xl text-xs shadow">🔽 Enable Issuer Dropdown</button>' +
+        '</div>' +
+
+        '<form onsubmit="p15AddIssuerEntry(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">' +
+          '<select id="p15IssPssSelect" required class="border rounded-lg px-2.5 py-2 bg-white font-semibold text-xs">' +
+            '<option value="">Select PSS *</option>' +
+          '</select>' +
+          '<input type="text" id="p15IssNameInput" required placeholder="PTW Issuer Name *" class="border rounded-lg px-2.5 py-2 bg-white text-xs" />' +
+          '<input type="tel" id="p15IssMobileInput" required maxlength="10" oninput="p15CheckIssuerMobileLive()" placeholder="10-Digit Mobile *" class="border rounded-lg px-2.5 py-2 bg-white font-mono font-bold text-xs" />' +
+          '<button type="submit" class="px-3 py-2 bg-indigo-900 hover:bg-indigo-800 text-white font-extrabold rounded-lg text-xs shadow">➕ Add Issuer</button>' +
+        '</form>' +
+        '<div id="p15IssLiveHint" class="hidden text-[11px] font-bold px-2.5 py-1.5 rounded-lg"></div>' +
+
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<select id="p15IssFilterPss" onchange="p15RenderIssuerList()" class="border rounded-lg px-2.5 py-1.5 bg-white font-bold text-xs">' +
+            '<option value="ALL">Filter by PSS: All PSS</option>' +
+          '</select>' +
+          '<input type="text" id="p15IssSearchInput" oninput="p15RenderIssuerList()" placeholder="Search issuer name, mobile, PSS..." class="border rounded-lg px-2.5 py-1.5 bg-white text-xs w-full sm:w-60" />' +
+        '</div>' +
+
+        '<div id="p15IssuerListEl" class="divide-y border rounded-xl bg-white max-h-60 overflow-y-auto"></div>';
+
+      receiverCard.parentNode.insertBefore(issCard, receiverCard.nextSibling);
+    }
+
+    p15RefreshPssDropdowns(false);
+    p15RenderIssuerToggleUI();
+    p15RenderReceiverList();
+    p15RenderIssuerList();
   }
 
-  function p15RefreshPssSelects() {
+  function p15RefreshPssDropdowns(force) {
     var pssList = p15GetAllPssNames();
-    var addSel = document.getElementById("p15AddPssSelect");
-    var fltSel = document.getElementById("p15FilterPssSelect");
+    var sig = pssList.join("|");
+    if (!force && sig === p15LastPssSig) return;
+    p15LastPssSig = sig;
 
-    if (addSel) {
-      var prevAdd = addSel.value;
-      addSel.innerHTML =
+    var addIds = ["p15RecPssSelect", "p15IssPssSelect"];
+    var fltIds = ["p15RecFilterPss", "p15IssFilterPss"];
+
+    addIds.forEach(function (id) {
+      var sel = document.getElementById(id);
+      if (!sel) return;
+      var prev = sel.value;
+      sel.innerHTML =
         '<option value="">Select PSS *</option>' +
         pssList.map(function (n) {
           return '<option value="' + p15Esc(n) + '">' + p15Esc(n) + "</option>";
         }).join("");
-      if (prevAdd) addSel.value = prevAdd;
-    }
+      if (prev) sel.value = prev;
+    });
 
-    if (fltSel) {
-      var prevFlt = fltSel.value || "ALL";
-      fltSel.innerHTML =
+    fltIds.forEach(function (id) {
+      var sel = document.getElementById(id);
+      if (!sel) return;
+      var prev = sel.value || "ALL";
+      sel.innerHTML =
         '<option value="ALL">Filter by PSS: All PSS</option>' +
         pssList.map(function (n) {
           return '<option value="' + p15Esc(n) + '">' + p15Esc(n) + "</option>";
         }).join("");
-      fltSel.value = prevFlt;
-    }
+      sel.value = prev;
+    });
   }
 
-  window.p15CheckAddMobileLive = function () {
-    var inp = document.getElementById("p15AddMobileInput");
-    var hint = document.getElementById("p15AddLiveHint");
-    if (!inp || !hint) return;
-
-    var digits = String(inp.value || "").replace(/\D/g, "").slice(0, 10);
-    if (inp.value !== digits) inp.value = digits;
-
-    if (digits.length < 10) {
-      hint.classList.add("hidden");
-      return;
-    }
-
-    var matched = p15FindApprovedUserByMobile(digits);
-    var nameInp = document.getElementById("p15AddNameInput");
-    if (matched) {
-      if (nameInp && !nameInp.value.trim()) nameInp.value = matched.fullName || "";
-      hint.className = "text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800";
-      hint.textContent = "✅ Approved Login Member Found: " + matched.fullName + " (PTW Transfer & Issue dono mein kaam karega)";
-      hint.classList.remove("hidden");
-    } else {
-      hint.className = "text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-900";
-      hint.textContent = "📱 Field Receiver / Lineman Number (PTW Issue dropdown mein dikhega; Transfer popup ke liye member ka portal par login account hona zaroori hai)";
-      hint.classList.remove("hidden");
-    }
-  };
-
-  window.p15AddDirectoryEntry = function (e) {
+  // =========================================================================
+  // SECTION A HANDLERS: PTW RECEIVERS (ONLY FOR PTW ISSUE)
+  // =========================================================================
+  window.p15AddReceiverEntry = function (e) {
     if (e) e.preventDefault();
-    if (typeof isSuperAdmin === "function" && !isSuperAdmin()) {
-      alert("Only Super Admin can add entries.");
-      return;
-    }
+    if (!p15IsAdminUser()) { alert("Only Super Admin can add PTW Receivers."); return; }
 
-    var pss = (document.getElementById("p15AddPssSelect").value || "").trim();
-    var name = (document.getElementById("p15AddNameInput").value || "").trim();
-    var mobile = p15NormMobile(document.getElementById("p15AddMobileInput").value);
+    var pss = (document.getElementById("p15RecPssSelect").value || "").trim();
+    var name = (document.getElementById("p15RecNameInput").value || "").trim();
+    var mobile = p15NormMobile(document.getElementById("p15RecMobileInput").value);
 
     if (!pss) { alert("Please select PSS."); return; }
-    if (!name) { alert("Please enter Name."); return; }
+    if (!name) { alert("Please enter Receiver Name."); return; }
     if (mobile.length !== 10) { alert("Please enter a valid 10-digit Mobile Number."); return; }
 
-    // Prevent duplicate entry for same PSS + Mobile
-    var dup = Object.values(p15DirectoryMap || {}).find(function (item) {
+    var dup = Object.values(p15ReceiversMap || {}).find(function (item) {
       return item && p15NormKey(item.pss) === p15NormKey(pss) && p15NormMobile(item.mobile) === mobile;
     });
     if (dup) {
-      alert('Yeh mobile number (' + mobile + ') pehle se "' + pss + '" PSS mein "' + dup.name + '" ke naam se add hai.');
+      alert('Yeh Receiver (' + mobile + ') pehle se "' + pss + '" PSS mein "' + dup.name + '" ke naam se saved hai.');
       return;
     }
 
-    var ref = db.ref("organization/pssStaffDirectory").push();
-    var payload = {
+    var ref = db.ref("organization/ptwReceiversDirectory").push();
+    ref.set({
       id: ref.key,
       pss: pss,
       name: name,
       mobile: mobile,
       createdAt: Date.now(),
       createdBy: (currentUserProfile && currentUserProfile.fullName) || "Super Admin"
-    };
-
-    ref.set(payload)
-      .then(function () {
-        // Also auto-sync PSS onto matching approved user profile if registered
-        var matchedUser = p15FindApprovedUserByMobile(mobile);
-        if (matchedUser && matchedUser.uid) {
-          db.ref("users/" + matchedUser.uid + "/pss").set(pss).catch(function () {});
-        }
-        document.getElementById("p15AddNameInput").value = "";
-        document.getElementById("p15AddMobileInput").value = "";
-        var hint = document.getElementById("p15AddLiveHint");
-        if (hint) hint.classList.add("hidden");
-        alert('✅ "' + name + '" (' + mobile + ') ko "' + pss + '" PSS mein add kar diya gaya!');
-      })
-      .catch(function (err) {
-        alert("Add Error: " + err.message);
-      });
+    }).then(function () {
+      document.getElementById("p15RecNameInput").value = "";
+      document.getElementById("p15RecMobileInput").value = "";
+      alert('✅ PTW Receiver "' + name + '" (' + mobile + ') ko "' + pss + '" mein add kar diya gaya!');
+    }).catch(function (err) {
+      alert("Add Receiver Error: " + err.message);
+    });
   };
 
-  window.p15DeleteDirectoryEntry = function (id) {
-    if (typeof isSuperAdmin === "function" && !isSuperAdmin()) return;
-    var item = p15DirectoryMap[id];
+  window.p15DeleteReceiverEntry = function (id) {
+    if (!p15IsAdminUser()) return;
+    var item = p15ReceiversMap[id];
     if (!item) return;
-    if (!confirm('Delete "' + item.name + '" (' + item.mobile + ' — ' + item.pss + ')?')) return;
-
-    db.ref("organization/pssStaffDirectory/" + id)
-      .remove()
-      .catch(function (err) {
-        alert("Delete Error: " + err.message);
-      });
+    if (!confirm('Remove PTW Receiver "' + item.name + '" (' + item.mobile + ' — ' + item.pss + ')?')) return;
+    db.ref("organization/ptwReceiversDirectory/" + id).remove().catch(function (err) {
+      alert("Delete Error: " + err.message);
+    });
   };
 
-  window.p15RenderDirectoryList = function () {
-    var listEl = document.getElementById("p15DirectoryList");
-    var badge = document.getElementById("p15DirCountBadge");
+  window.p15RenderReceiverList = function () {
+    var listEl = document.getElementById("p15ReceiverListEl");
+    var badge = document.getElementById("p15RecCountBadge");
     if (!listEl) return;
 
-    var all = Object.values(p15DirectoryMap || {}).filter(Boolean).sort(function (a, b) {
+    var all = Object.values(p15ReceiversMap || {}).filter(Boolean).sort(function (a, b) {
       return (a.pss || "").localeCompare(b.pss || "") || (a.name || "").localeCompare(b.name || "");
     });
-
     if (badge) badge.textContent = all.length + " Saved";
 
-    var fltPss = (document.getElementById("p15FilterPssSelect") && document.getElementById("p15FilterPssSelect").value) || "ALL";
-    var q = ((document.getElementById("p15SearchDirInput") && document.getElementById("p15SearchDirInput").value) || "").toLowerCase().trim();
+    var fltPss = (document.getElementById("p15RecFilterPss") && document.getElementById("p15RecFilterPss").value) || "ALL";
+    var q = ((document.getElementById("p15RecSearchInput") && document.getElementById("p15RecSearchInput").value) || "").toLowerCase().trim();
 
     var filtered = all.filter(function (item) {
       if (fltPss !== "ALL" && p15NormKey(item.pss) !== p15NormKey(fltPss)) return false;
@@ -7449,130 +7488,37 @@ function renderPowerBiAnalytics() {
     });
 
     if (!filtered.length) {
-      listEl.innerHTML = '<div class="p-4 text-center text-slate-400 font-semibold">Abhi koi Name / Mobile / PSS entry nahi hai. Upar form se add karein.</div>';
+      listEl.innerHTML = '<div class="p-4 text-center text-slate-400 font-semibold text-xs">Abhi koi PTW Receiver add nahi hai. Upar form se add karein.</div>';
       return;
     }
 
     listEl.innerHTML = filtered.map(function (item) {
-      var linkedUser = p15FindApprovedUserByMobile(item.mobile);
-      var statusBadge = linkedUser
-        ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">✅ Login Linked</span>'
-        : '<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">📱 Field Contact</span>';
-
       return (
         '<div class="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50">' +
           '<div class="min-w-0">' +
-            '<div class="font-extrabold text-slate-900">' + p15Esc(item.name) + ' <span class="font-mono text-blue-900">(' + p15Esc(item.mobile) + ')</span></div>' +
-            '<div class="flex flex-wrap items-center gap-1.5 mt-0.5">' +
-              '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 text-[10px] font-extrabold">⚡ PSS: ' + p15Esc(item.pss) + '</span>' +
-              statusBadge +
-            '</div>' +
+            '<div class="font-extrabold text-slate-900 text-xs">' + p15Esc(item.name) + ' <span class="font-mono text-blue-900">(' + p15Esc(item.mobile) + ')</span></div>' +
+            '<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-extrabold">⚡ PSS: ' + p15Esc(item.pss) + ' • PTW Receiver</span>' +
           '</div>' +
-          '<button type="button" onclick="p15DeleteDirectoryEntry(\'' + p15Esc(item.id) + '\')" class="px-2.5 py-1 bg-red-100 hover:bg-red-600 text-red-700 hover:text-white rounded-lg font-bold text-[11px] shrink-0">🗑️ Delete</button>' +
+          '<button type="button" onclick="p15DeleteReceiverEntry(\'' + p15Esc(item.id) + '\')" class="px-2.5 py-1 bg-red-100 hover:bg-red-600 text-red-700 hover:text-white rounded-lg font-bold text-[11px] shrink-0">🗑️ Remove</button>' +
         '</div>'
       );
     }).join("");
   };
 
-  // ---------- SYNC DIRECTORY WITH PTW SHIFT TRANSFER DROPDOWN ----------
-  var origPopulateTransferMembers = window.p14PopulateTargetMembersDropdown;
-  window.p14PopulateTargetMembersDropdown = function () {
-    var sel = document.getElementById("p14TransMemberSelect");
-    var hint = document.getElementById("p14DropdownHint");
-    var pssVal = (document.getElementById("p14TransPssSelect") && document.getElementById("p14TransPssSelect").value || "").trim();
-    var showAll = !!(document.getElementById("p14ShowAllMembersChk") && document.getElementById("p14ShowAllMembersChk").checked);
-
-    if (!sel) {
-      if (typeof origPopulateTransferMembers === "function") origPopulateTransferMembers.apply(this, arguments);
-      return;
-    }
-
-    var myUid = currentUserProfile ? currentUserProfile.uid : "";
-    var myMob = currentUserProfile ? p15NormMobile(currentUserProfile.mobile) : "";
-    var targetKey = p15NormKey(pssVal);
-
-    // Combine entries from Admin PSS Directory + Approved Users mapped to that PSS
-    var optionsByUid = {};
-    var unregisteredEntries = [];
-
-    Object.values(p15DirectoryMap || {}).forEach(function (entry) {
-      if (!entry) return;
-      if (!showAll && targetKey && p15NormKey(entry.pss) !== targetKey) return;
-      if (!showAll && !targetKey) return;
-
-      var mob = p15NormMobile(entry.mobile);
-      if (mob && mob === myMob) return;
-
-      var u = p15FindApprovedUserByMobile(mob);
-      if (u && u.uid !== myUid && !(currentUserProfile && currentUserProfile.legacyUids && currentUserProfile.legacyUids[u.uid])) {
-        optionsByUid[u.uid] = {
-          uid: u.uid,
-          name: entry.name || u.fullName,
-          mobile: mob,
-          pss: entry.pss || u.pss || ""
-        };
-      } else if (!u) {
-        unregisteredEntries.push({
-          name: entry.name,
-          mobile: mob,
-          pss: entry.pss || ""
-        });
-      }
-    });
-
-    Object.values(usersMap || {}).forEach(function (u) {
-      if (!u || !u.approved || u.migratedTo) return;
-      if (u.uid === myUid || (currentUserProfile && currentUserProfile.legacyUids && currentUserProfile.legacyUids[u.uid])) return;
-      if (!showAll && targetKey && p15NormKey(u.pss) !== targetKey) return;
-      if (!showAll && !targetKey) return;
-
-      if (!optionsByUid[u.uid]) {
-        optionsByUid[u.uid] = {
-          uid: u.uid,
-          name: u.fullName,
-          mobile: p15NormMobile(u.mobile),
-          pss: u.pss || u.section || ""
-        };
-      }
-    });
-
-    var readyList = Object.values(optionsByUid).sort(function (a, b) {
-      return (a.name || "").localeCompare(b.name || "");
-    });
-
-    var html = '<option value="">-- Select Incoming Member --</option>';
-    html += readyList.map(function (m) {
-      var tag = m.pss ? " [" + m.pss + "]" : "";
-      return '<option value="' + p15Esc(m.uid) + '">' + p15Esc(m.name + " — " + m.mobile + tag) + "</option>";
-    }).join("");
-
-    html += unregisteredEntries.map(function (r) {
-      return '<option value="" disabled>' + p15Esc(r.name + " — " + r.mobile + " (Not Registered on Portal)") + "</option>";
-    }).join("");
-
-    sel.innerHTML = html;
-
-    if (hint) {
-      if (!pssVal && !showAll) {
-        hint.textContent = "Pehle upar PSS select karein — us PSS mein add kiye gaye members yahan dikhenge.";
-      } else if (!readyList.length && !unregisteredEntries.length) {
-        hint.innerHTML = '<span class="text-amber-700 font-bold">Is PSS mein abhi koi entry add nahi hai. Upar "Show all Division members" tick karein ya Super Admin se add karwayein.</span>';
-      } else {
-        hint.textContent = readyList.length + " login member(s) ready for PTW Transfer.";
-      }
-    }
-  };
-
-  // ---------- SYNC DIRECTORY WITH PTW ISSUE RECEIVER DROPDOWNS ----------
+  // Sync Section A (Receivers ONLY) into PTW ISSUE Modal Dropdowns
   function p15SyncIssuePtwDropdowns() {
     var nameEl = document.getElementById("ptwReceiverName");
     var mobEl = document.getElementById("ptwReceiverMobile");
     if (!nameEl && !mobEl) return;
 
     var pssEl = document.getElementById("ptwSubstation");
-    var selectedPss = pssEl ? p15NormKey(pssEl.value) : "";
+    if (pssEl && !pssEl.__p15RecPssBound) {
+      pssEl.__p15RecPssBound = true;
+      pssEl.addEventListener("change", p15SyncIssuePtwDropdowns);
+    }
 
-    var allEntries = Object.values(p15DirectoryMap || {}).filter(Boolean).sort(function (a, b) {
+    var selectedPss = pssEl ? p15NormKey(pssEl.value) : "";
+    var allEntries = Object.values(p15ReceiversMap || {}).filter(Boolean).sort(function (a, b) {
       return (a.name || "").localeCompare(b.name || "");
     });
     if (!allEntries.length) return;
@@ -7581,10 +7527,11 @@ function renderPowerBiAnalytics() {
       ? allEntries.filter(function (x) { return p15NormKey(x.pss) === selectedPss; })
       : allEntries;
     var listToUse = pssFiltered.length ? pssFiltered : allEntries;
+    var sig = selectedPss + "::" + listToUse.map(function (x) { return x.id + ":" + x.name + ":" + x.mobile; }).join("|");
 
-    // Populate if Part 12 turned #ptwReceiverName or #ptwReceiverMobile into a <select>
-    if (nameEl && nameEl.tagName === "SELECT") {
+    if (nameEl && nameEl.tagName === "SELECT" && nameEl.getAttribute("data-p15-sig") !== sig) {
       var curN = nameEl.value;
+      nameEl.setAttribute("data-p15-sig", sig);
       nameEl.innerHTML =
         '<option value="">Select PTW Receiver Name *</option>' +
         listToUse.map(function (x) {
@@ -7603,10 +7550,11 @@ function renderPowerBiAnalytics() {
       }
     }
 
-    if (mobEl && mobEl.tagName === "SELECT") {
+    if (mobEl && mobEl.tagName === "SELECT" && mobEl.getAttribute("data-p15-sig") !== sig) {
       var curM = mobEl.value;
+      mobEl.setAttribute("data-p15-sig", sig);
       mobEl.innerHTML =
-        '<option value="">Select Lineman Mobile *</option>' +
+        '<option value="">Select Receiver Mobile *</option>' +
         listToUse.map(function (x) {
           return '<option value="' + p15Esc(x.mobile) + '" data-name="' + p15Esc(x.name) + '">' + p15Esc(x.mobile + " — " + x.name + " (" + x.pss + ")") + "</option>";
         }).join("");
@@ -7624,178 +7572,379 @@ function renderPowerBiAnalytics() {
     }
   }
 
-  // ---------- LIVE DATABASE LISTENERS ----------
-  function p15AttachListeners() {
-    if (p15DirListenerAttached || typeof db === "undefined") return;
-    p15DirListenerAttached = true;
+  // =========================================================================
+  // SECTION B HANDLERS: PTW ISSUERS / OPERATORS (ONLY FOR PTW SHIFT TRANSFER)
+  // =========================================================================
+  function p15RenderIssuerToggleUI() {
+    var st = document.getElementById("p15IssDropdownStatus");
+    var btn = document.getElementById("p15IssToggleBtn");
+    if (st) {
+      if (p15IssuerDropdownOn) {
+        st.className = "text-xs font-extrabold text-emerald-700 mt-0.5";
+        st.textContent = "✅ PSS-Wise Issuer Dropdown (Active)";
+      } else {
+        st.className = "text-xs font-bold text-amber-700 mt-0.5";
+        st.textContent = "⌨️ Manual Typing (Active)";
+      }
+    }
+    if (btn) {
+      if (p15IssuerDropdownOn) {
+        btn.className = "px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl text-xs shadow";
+        btn.textContent = "⌨️ Switch Back to Manual Typing";
+      } else {
+        btn.className = "px-4 py-2 bg-indigo-900 hover:bg-indigo-800 text-white font-extrabold rounded-xl text-xs shadow";
+        btn.textContent = "🔽 Enable Issuer Dropdown";
+      }
+    }
+  }
+
+  function p15SyncTransferModalMode() {
+    var mWrap = document.getElementById("p14ManualTargetWrap");
+    var dWrap = document.getElementById("p14DropdownTargetWrap");
+    if (mWrap && dWrap) {
+      mWrap.classList.toggle("hidden", p15IssuerDropdownOn);
+      dWrap.classList.toggle("hidden", !p15IssuerDropdownOn);
+    }
+  }
+
+  window.p15ToggleIssuerDropdown = function () {
+    if (!p15IsAdminUser()) {
+      alert("Sirf Super Admin hi PTW Shift Transfer Dropdown ON/OFF kar sakta hai.");
+      return;
+    }
+    p15IssuerDropdownOn = !p15IssuerDropdownOn;
+    try {
+      localStorage.setItem("p15_issuer_dropdown_on", p15IssuerDropdownOn ? "1" : "0");
+      localStorage.setItem("p14_dropdown_enabled", p15IssuerDropdownOn ? "1" : "0");
+    } catch (e) {}
+
+    p15RenderIssuerToggleUI();
+    p15SyncTransferModalMode();
+
+    if (typeof db !== "undefined") {
+      db.ref("organization/ptwTransferDropdownEnabled").set(p15IssuerDropdownOn).catch(function (err) {
+        alert("Firebase Sync Error: " + err.message);
+      });
+    }
+
+    alert(
+      p15IssuerDropdownOn
+        ? "✅ PTW Shift Transfer Issuer Dropdown ON ho gaya! (PTW Receiver Input Mode par iska koi asar nahi padega.)"
+        : "✅ PTW Shift Transfer wapas Manual Typing par aa gaya!"
+    );
+  };
+
+  window.p15CheckIssuerMobileLive = function () {
+    var inp = document.getElementById("p15IssMobileInput");
+    var hint = document.getElementById("p15IssLiveHint");
+    if (!inp || !hint) return;
+
+    var digits = String(inp.value || "").replace(/\D/g, "").slice(0, 10);
+    if (inp.value !== digits) inp.value = digits;
+
+    if (digits.length < 10) {
+      hint.classList.add("hidden");
+      return;
+    }
+
+    var matched = p15FindApprovedUserByMobile(digits);
+    var nameInp = document.getElementById("p15IssNameInput");
+    if (matched) {
+      if (nameInp && !nameInp.value.trim()) nameInp.value = matched.fullName || "";
+      hint.className = "text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800";
+      hint.textContent = "✅ Approved Portal Issuer Found: " + matched.fullName + " (PTW Transfer dropdown ke liye ready)";
+      hint.classList.remove("hidden");
+    } else {
+      hint.className = "text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800";
+      hint.textContent = "⚠️ Is number ka abhi portal par approved account nahi mila — account approve hote hi Transfer mein active ho jayega.";
+      hint.classList.remove("hidden");
+    }
+  };
+
+  window.p15AddIssuerEntry = function (e) {
+    if (e) e.preventDefault();
+    if (!p15IsAdminUser()) { alert("Only Super Admin can add PTW Issuers."); return; }
+
+    var pss = (document.getElementById("p15IssPssSelect").value || "").trim();
+    var name = (document.getElementById("p15IssNameInput").value || "").trim();
+    var mobile = p15NormMobile(document.getElementById("p15IssMobileInput").value);
+
+    if (!pss) { alert("Please select PSS."); return; }
+    if (!name) { alert("Please enter PTW Issuer Name."); return; }
+    if (mobile.length !== 10) { alert("Please enter a valid 10-digit Mobile Number."); return; }
+
+    var dup = Object.values(p15IssuersMap || {}).find(function (item) {
+      return item && p15NormKey(item.pss) === p15NormKey(pss) && p15NormMobile(item.mobile) === mobile;
+    });
+    if (dup) {
+      alert('Yeh PTW Issuer (' + mobile + ') pehle se "' + pss + '" PSS mein "' + dup.name + '" ke naam se saved hai.');
+      return;
+    }
+
+    var ref = db.ref("organization/pssIssuersDirectory").push();
+    ref.set({
+      id: ref.key,
+      pss: pss,
+      name: name,
+      mobile: mobile,
+      createdAt: Date.now(),
+      createdBy: (currentUserProfile && currentUserProfile.fullName) || "Super Admin"
+    }).then(function () {
+      var matchedUser = p15FindApprovedUserByMobile(mobile);
+      if (matchedUser && matchedUser.uid) {
+        db.ref("users/" + matchedUser.uid + "/pss").set(pss).catch(function () {});
+      }
+      document.getElementById("p15IssNameInput").value = "";
+      document.getElementById("p15IssMobileInput").value = "";
+      var hint = document.getElementById("p15IssLiveHint");
+      if (hint) hint.classList.add("hidden");
+      alert('✅ PTW Issuer "' + name + '" (' + mobile + ') ko "' + pss + '" mein add kar diya gaya!');
+    }).catch(function (err) {
+      alert("Add Issuer Error: " + err.message);
+    });
+  };
+
+  window.p15DeleteIssuerEntry = function (id) {
+    if (!p15IsAdminUser()) return;
+    var item = p15IssuersMap[id];
+    if (!item) return;
+    if (!confirm('Remove PTW Issuer "' + item.name + '" (' + item.mobile + ' — ' + item.pss + ')?')) return;
+    db.ref("organization/pssIssuersDirectory/" + id).remove().catch(function (err) {
+      alert("Delete Error: " + err.message);
+    });
+  };
+
+  window.p15RenderIssuerList = function () {
+    var listEl = document.getElementById("p15IssuerListEl");
+    var badge = document.getElementById("p15IssCountBadge");
+    if (!listEl) return;
+
+    var all = Object.values(p15IssuersMap || {}).filter(Boolean).sort(function (a, b) {
+      return (a.pss || "").localeCompare(b.pss || "") || (a.name || "").localeCompare(b.name || "");
+    });
+    if (badge) badge.textContent = all.length + " Saved";
+
+    var fltPss = (document.getElementById("p15IssFilterPss") && document.getElementById("p15IssFilterPss").value) || "ALL";
+    var q = ((document.getElementById("p15IssSearchInput") && document.getElementById("p15IssSearchInput").value) || "").toLowerCase().trim();
+
+    var filtered = all.filter(function (item) {
+      if (fltPss !== "ALL" && p15NormKey(item.pss) !== p15NormKey(fltPss)) return false;
+      if (q && !(item.name + " " + item.mobile + " " + item.pss).toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="p-4 text-center text-slate-400 font-semibold text-xs">Abhi koi PTW Issuer add nahi hai. Upar form se add karein.</div>';
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(function (item) {
+      var linked = p15FindApprovedUserByMobile(item.mobile);
+      var statusBadge = linked
+        ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">✅ Login Linked</span>'
+        : '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">⏳ Not Registered</span>';
+
+      return (
+        '<div class="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50">' +
+          '<div class="min-w-0">' +
+            '<div class="font-extrabold text-slate-900 text-xs">' + p15Esc(item.name) + ' <span class="font-mono text-indigo-900">(' + p15Esc(item.mobile) + ')</span></div>' +
+            '<div class="flex flex-wrap items-center gap-1.5 mt-0.5">' +
+              '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 text-[10px] font-extrabold">⚡ PSS: ' + p15Esc(item.pss) + ' • PTW Issuer</span>' +
+              statusBadge +
+            '</div>' +
+          '</div>' +
+          '<button type="button" onclick="p15DeleteIssuerEntry(\'' + p15Esc(item.id) + '\')" class="px-2.5 py-1 bg-red-100 hover:bg-red-600 text-red-700 hover:text-white rounded-lg font-bold text-[11px] shrink-0">🗑️ Remove</button>' +
+        '</div>'
+      );
+    }).join("");
+  };
+
+  // Sync Section B (Issuers ONLY) into PTW SHIFT TRANSFER Modal Dropdown
+  var origPopulateTransfer = window.p14PopulateTargetMembersDropdown;
+  window.p14PopulateTargetMembersDropdown = function () {
+    var sel = document.getElementById("p14TransMemberSelect");
+    var hint = document.getElementById("p14DropdownHint");
+    var pssVal = (document.getElementById("p14TransPssSelect") && document.getElementById("p14TransPssSelect").value || "").trim();
+    var showAll = !!(document.getElementById("p14ShowAllMembersChk") && document.getElementById("p14ShowAllMembersChk").checked);
+
+    if (!sel) {
+      if (typeof origPopulateTransfer === "function") origPopulateTransfer.apply(this, arguments);
+      return;
+    }
+
+    var myUid = currentUserProfile ? currentUserProfile.uid : "";
+    var myMob = currentUserProfile ? p15NormMobile(currentUserProfile.mobile) : "";
+    var targetKey = p15NormKey(pssVal);
+
+    var optionsByUid = {};
+    var unregistered = [];
+
+    // 1. Read ONLY from Section B (PTW Issuers List)
+    Object.values(p15IssuersMap || {}).forEach(function (entry) {
+      if (!entry) return;
+      if (!showAll && targetKey && p15NormKey(entry.pss) !== targetKey) return;
+      if (!showAll && !targetKey) return;
+
+      var mob = p15NormMobile(entry.mobile);
+      if (mob && mob === myMob) return;
+
+      var u = p15FindApprovedUserByMobile(mob);
+      if (u && u.uid !== myUid && !(currentUserProfile && currentUserProfile.legacyUids && currentUserProfile.legacyUids[u.uid])) {
+        optionsByUid[u.uid] = {
+          uid: u.uid,
+          name: entry.name || u.fullName,
+          mobile: mob,
+          pss: entry.pss || u.pss || ""
+        };
+      } else if (!u) {
+        unregistered.push({ name: entry.name, mobile: mob, pss: entry.pss || "" });
+      }
+    });
+
+    // 2. Also include approved portal users whose PSS matches (fallback)
+    if (typeof usersMap !== "undefined") {
+      Object.values(usersMap || {}).forEach(function (u) {
+        if (!u || !u.approved || u.migratedTo) return;
+        if (u.uid === myUid || (currentUserProfile && currentUserProfile.legacyUids && currentUserProfile.legacyUids[u.uid])) return;
+        if (!showAll && targetKey && p15NormKey(u.pss) !== targetKey) return;
+        if (!showAll && !targetKey) return;
+        if (!optionsByUid[u.uid]) {
+          optionsByUid[u.uid] = {
+            uid: u.uid,
+            name: u.fullName,
+            mobile: p15NormMobile(u.mobile),
+            pss: u.pss || u.section || ""
+          };
+        }
+      });
+    }
+
+    var readyList = Object.values(optionsByUid).sort(function (a, b) {
+      return (a.name || "").localeCompare(b.name || "");
+    });
+
+    var html = '<option value="">-- Select Incoming PTW Issuer --</option>';
+    html += readyList.map(function (m) {
+      var tag = m.pss ? " [" + m.pss + "]" : "";
+      return '<option value="' + p15Esc(m.uid) + '">' + p15Esc(m.name + " — " + m.mobile + tag) + "</option>";
+    }).join("");
+    html += unregistered.map(function (r) {
+      return '<option value="" disabled>' + p15Esc(r.name + " — " + r.mobile + " (Not Registered on Portal)") + "</option>";
+    }).join("");
+
+    sel.innerHTML = html;
+
+    if (hint) {
+      if (!pssVal && !showAll) {
+        hint.textContent = "Pehle upar PSS select karein — us PSS ke PTW Issuers yahan dikhenge.";
+      } else if (!readyList.length && !unregistered.length) {
+        hint.innerHTML = '<span class="text-amber-700 font-bold">Is PSS mein abhi koi PTW Issuer add nahi hai. Upar "Show all Division members" tick karein ya Super Admin se add karein.</span>';
+      } else {
+        hint.textContent = readyList.length + " PTW Issuer(s) ready for Shift Transfer.";
+      }
+    }
+  };
+
+  var origOpenTransfer = window.p14OpenTransferModal;
+  window.p14OpenTransferModal = function () {
+    if (typeof origOpenTransfer === "function") origOpenTransfer.apply(this, arguments);
+    p15SyncTransferModalMode();
+    if (p15IssuerDropdownOn && typeof window.p14PopulateTargetMembersDropdown === "function") {
+      window.p14PopulateTargetMembersDropdown();
+    }
+  };
+
+  var origSubmitTransfer = window.p14SubmitTransferRequest;
+  window.p14SubmitTransferRequest = function () {
+    var sel = document.getElementById("p14TransMemberSelect");
+    var mInp = document.getElementById("p14TransManualMobile");
+    var nInp = document.getElementById("p14TransManualName");
+
+    if (p15IssuerDropdownOn) {
+      var uid = sel ? sel.value : "";
+      var u = uid && typeof usersMap !== "undefined" ? usersMap[uid] : null;
+      if (!u) {
+        alert("Please select an incoming PTW Issuer from the dropdown.");
+        return;
+      }
+      if (mInp) mInp.value = p15NormMobile(u.mobile);
+      if (nInp) nInp.value = u.fullName || "";
+      if (typeof window.p14HandleManualMobileInput === "function") window.p14HandleManualMobileInput();
+    } else if (mInp) {
+      var typedMob = p15NormMobile(mInp.value);
+      var matched = p15FindApprovedUserByMobile(typedMob);
+      if (matched && sel) {
+        if (!sel.querySelector('option[value="' + matched.uid + '"]')) {
+          var opt = document.createElement("option");
+          opt.value = matched.uid;
+          opt.textContent = matched.fullName;
+          sel.appendChild(opt);
+        }
+        sel.value = matched.uid;
+      }
+    }
+
+    if (typeof origSubmitTransfer === "function") {
+      origSubmitTransfer.apply(this, arguments);
+    }
+  };
+
+  // ---------- FIREBASE REALTIME LISTENERS ----------
+  function p15StartListeners() {
+    if (p15ListenersStarted || typeof db === "undefined") return;
+    p15ListenersStarted = true;
 
     db.ref("organization").on("value", function (s) {
       p15OrgRaw = s.val() || {};
-      p15RefreshPssSelects();
+      p15RefreshPssDropdowns(false);
+    }, function () {});
 
-      // Ensure PTW Transfer Dropdown state stays synced across devices
-      if (p15OrgRaw.ptwTransferDropdownEnabled !== undefined && p15OrgRaw.ptwTransferDropdownEnabled !== null) {
-        var enabled = p15OrgRaw.ptwTransferDropdownEnabled === true;
-        try { localStorage.setItem("p14_dropdown_enabled", enabled ? "1" : "0"); } catch (e) {}
-        if (typeof window.p14PopulateTargetMembersDropdown === "function") {
-          window.p14PopulateTargetMembersDropdown();
-        }
+    // Separate Node 1: PTW Receivers (Issue)
+    db.ref("organization/ptwReceiversDirectory").on("value", function (s) {
+      p15ReceiversMap = s.val() || {};
+      p15RefreshPssDropdowns(false);
+      p15RenderReceiverList();
+      p15SyncIssuePtwDropdowns();
+    }, function () {});
+
+    // Separate Node 2: PTW Issuers (Transfer)
+    db.ref("organization/pssIssuersDirectory").on("value", function (s) {
+      p15IssuersMap = s.val() || {};
+      p15RefreshPssDropdowns(false);
+      p15RenderIssuerList();
+      if (typeof window.p14PopulateTargetMembersDropdown === "function") {
+        window.p14PopulateTargetMembersDropdown();
       }
     }, function () {});
 
-    db.ref("organization/pssStaffDirectory").on("value", function (s) {
-      p15DirectoryMap = s.val() || {};
-      p15RefreshPssSelects();
-      p15RenderDirectoryList();
-      p15SyncIssuePtwDropdowns();
-      if (typeof window.p14PopulateTargetMembersDropdown === "function") {
-        window.p14PopulateTargetMembersDropdown();
+    // Separate Toggle: PTW Shift Transfer Issuer Dropdown ON/OFF
+    db.ref("organization/ptwTransferDropdownEnabled").on("value", function (s) {
+      if (s.val() !== null && s.val() !== undefined) {
+        p15IssuerDropdownOn = s.val() === true;
+        try {
+          localStorage.setItem("p15_issuer_dropdown_on", p15IssuerDropdownOn ? "1" : "0");
+          localStorage.setItem("p14_dropdown_enabled", p15IssuerDropdownOn ? "1" : "0");
+        } catch (e) {}
+        p15RenderIssuerToggleUI();
+        p15SyncTransferModalMode();
       }
     }, function () {});
   }
 
   function p15Boot() {
-    p15InjectDirectoryUI();
+    p15InjectSeparateSections();
     p15SyncIssuePtwDropdowns();
+    p15SyncTransferModalMode();
     if (typeof currentUserProfile !== "undefined" && currentUserProfile && typeof db !== "undefined") {
-      p15AttachListeners();
+      p15StartListeners();
     }
   }
 
-  setInterval(p15Boot, 900);
+  setInterval(p15Boot, 800);
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", p15Boot);
   } else {
     p15Boot();
-  }
-})();
-  // =========================================================================
-// PART 16: UNIFY TRANSFER DROPDOWN WITH RECEIVER INPUT MODE & CLEAN PSS LIST
-// =========================================================================
-(function () {
-  if (window.__p16Loaded) return;
-  window.__p16Loaded = true;
-
-  var p16RemoteReceiverDropdown = null;
-
-  function p16IsReceiverDropdownActive() {
-    var rName = document.getElementById("ptwReceiverName");
-    var rMob = document.getElementById("ptwReceiverMobile");
-    if ((rName && rName.tagName === "SELECT") || (rMob && rMob.tagName === "SELECT")) {
-      return true;
-    }
-    var secAdmin = document.getElementById("sec_admin");
-    if (secAdmin) {
-      var txt = secAdmin.textContent || "";
-      if (/PTW Receiver\s*&\s*Mobile Input Mode[\s\S]*?Dropdown Mode\s*\(Active\)/i.test(txt)) {
-        return true;
-      }
-      if (/PTW Receiver\s*&\s*Mobile Input Mode[\s\S]*?Manual/i.test(txt) && !/Dropdown Mode\s*\(Active\)/i.test(txt)) {
-        return false;
-      }
-    }
-    if (p16RemoteReceiverDropdown !== null) {
-      return p16RemoteReceiverDropdown;
-    }
-    try {
-      if (localStorage.getItem("p14_dropdown_enabled") === "1") return true;
-    } catch (e) {}
-    return false;
-  }
-
-  function p16CleanPssSelects() {
-    ["p15AddPssSelect", "p15FilterPssSelect"].forEach(function (id) {
-      var sel = document.getElementById(id);
-      if (!sel) return;
-      Array.prototype.slice.call(sel.options).forEach(function (opt) {
-        var v = (opt.value || "").trim();
-        var t = (opt.textContent || "").trim();
-        if (v && (/^--/.test(v) || /^select\b/i.test(v) || /^--/.test(t))) {
-          sel.removeChild(opt);
-        }
-      });
-    });
-  }
-
-  var p16LastSyncedState = null;
-  function p16SyncAll() {
-    var dupCard = document.getElementById("p14AdminTransferModeCard");
-    if (dupCard) dupCard.style.display = "none";
-
-    p16CleanPssSelects();
-
-    var active = p16IsReceiverDropdownActive();
-    if (p16LastSyncedState !== active) {
-      p16LastSyncedState = active;
-      try { localStorage.setItem("p14_dropdown_enabled", active ? "1" : "0"); } catch (e) {}
-      if (typeof db !== "undefined" && typeof isSuperAdmin === "function" && isSuperAdmin()) {
-        db.ref("organization/ptwTransferDropdownEnabled").set(active).catch(function () {});
-      }
-    }
-
-    var mWrap = document.getElementById("p14ManualTargetWrap");
-    var dWrap = document.getElementById("p14DropdownTargetWrap");
-    if (mWrap && dWrap) {
-      mWrap.classList.toggle("hidden", active);
-      dWrap.classList.toggle("hidden", !active);
-    }
-  }
-
-  var origSubmit = window.p14SubmitTransferRequest;
-  window.p14SubmitTransferRequest = function () {
-    var active = p16IsReceiverDropdownActive();
-    if (active) {
-      var sel = document.getElementById("p14TransMemberSelect");
-      var uid = sel ? sel.value : "";
-      var u = uid && typeof usersMap !== "undefined" ? usersMap[uid] : null;
-      if (!u) {
-        alert("Please select an incoming member from the dropdown.");
-        return;
-      }
-      var mInp = document.getElementById("p14TransManualMobile");
-      var nInp = document.getElementById("p14TransManualName");
-      if (mInp) mInp.value = String(u.mobile || "").replace(/\D/g, "").slice(-10);
-      if (nInp) nInp.value = u.fullName || "";
-      if (typeof window.p14HandleManualMobileInput === "function") {
-        window.p14HandleManualMobileInput();
-      }
-    }
-    if (typeof origSubmit === "function") {
-      origSubmit.apply(this, arguments);
-    }
-  };
-
-  var origOpen = window.p14OpenTransferModal;
-  window.p14OpenTransferModal = function () {
-    if (typeof origOpen === "function") origOpen.apply(this, arguments);
-    p16SyncAll();
-    if (p16IsReceiverDropdownActive() && typeof window.p14PopulateTargetMembersDropdown === "function") {
-      window.p14PopulateTargetMembersDropdown();
-    }
-  };
-
-  function p16WatchFirebase() {
-    if (typeof db === "undefined") return;
-    db.ref("organization/ptwTransferDropdownEnabled").on("value", function (s) {
-      if (s.val() !== null && s.val() !== undefined) {
-        p16RemoteReceiverDropdown = s.val() === true;
-        p16SyncAll();
-      }
-    }, function () {});
-  }
-
-  setInterval(function () {
-    p16SyncAll();
-    if (!window.__p16FbWatched && typeof db !== "undefined") {
-      window.__p16FbWatched = true;
-      p16WatchFirebase();
-    }
-  }, 600);
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", p16SyncAll);
-  } else {
-    p16SyncAll();
   }
 })();
 </script>
